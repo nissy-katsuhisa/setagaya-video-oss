@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>世田谷区議会動画</title>
+  <link rel="stylesheet" href="app.css">
+  <script src="catalog.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#content">本文へ</a>
+  <aside class="sidebar">
+    <a class="brand" href="#flow">
+      <span class="brand-mark" aria-hidden="true"><span></span></span>
+      <span>世田谷区議会動画</span>
+    </a>
+    <nav aria-label="ダッシュボード">
+      <a href="#flow" data-page="flow"><i class="icon flow-icon" aria-hidden="true"></i>制作フロー</a>
+      <a href="#videos" data-page="videos"><i class="icon video-icon" aria-hidden="true"></i>完成動画</a>
+      <a href="#data" data-page="data"><i class="icon folder-icon" aria-hidden="true"></i>保存データ</a>
+    </nav>
+  </aside>
+  <main id="content" class="main" tabindex="-1"></main>
+  <dialog id="viewer" aria-labelledby="viewer-title">
+    <div class="dialog-header">
+      <h2 id="viewer-title"></h2>
+      <div id="viewer-path" class="video-path" hidden></div>
+      <button class="close-button" type="button" aria-label="閉じる">×</button>
+    </div>
+    <div id="viewer-content"></div>
+  </dialog>
+  <noscript>ダッシュボードを使うにはJavaScriptを有効にしてください。</noscript>
+</body>
+</html>

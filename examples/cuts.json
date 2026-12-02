@@ -1,0 +1,8 @@
+{
+  "scenes": [
+    {"source": "demo-source.mp4", "start_s": 0, "end_s": 3},
+    {"source": "demo-source.mp4", "start_s": 3.5, "end_s": 6.5},
+    {"source": "demo-source.mp4", "start_s": 7, "end_s": 10},
+    {"source": "demo-source.mp4", "start_s": 10.5, "end_s": 13.5}
+  ]
+}

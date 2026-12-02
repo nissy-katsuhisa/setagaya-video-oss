@@ -1,0 +1,32 @@
+{
+  "demo": true,
+  "videos": [
+    {
+      "id": "sample",
+      "title": "通学路の横断歩道",
+      "question": "横断歩道を見やすくできる？",
+      "category": "交通・架空の質疑",
+      "video": "demo.mp4",
+      "speaker": "架空の質疑",
+      "issue": "通学路の横断歩道を見やすくできるか。",
+      "persona": "登校する子どもの安全が気になる保護者。",
+      "outline": ["俯瞰で通学路を見せる", "通学路の横断位置をめぐる質問", "確認項目を図解", "区の回答"],
+      "board": "demo-storyboard",
+      "poster_at_s": 2
+    }
+  ],
+  "files": [
+    {
+      "id": "demo-storyboard",
+      "title": "サンプルの構成書",
+      "group": "編集データ",
+      "file": "storyboard.md"
+    },
+    {
+      "id": "demo-cuts",
+      "title": "サンプルの切り抜き区間",
+      "group": "編集データ",
+      "file": "cuts.json"
+    }
+  ]
+}
