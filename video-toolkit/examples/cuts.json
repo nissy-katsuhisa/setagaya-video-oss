@@ -1,0 +1,7 @@
+{
+  "status": "verified_clips",
+  "scenes": [
+    {"id": "question-01", "role": "question", "source": "demo-source.mp4", "start_s": 3.5, "end_s": 6.2},
+    {"id": "answer-01", "role": "answer", "source": "demo-source.mp4", "start_s": 10.5, "end_s": 13.0333333333}
+  ]
+}

@@ -1,0 +1,10 @@
+/dist/
+__pycache__/
+/library/
+/local/
+.env
+.env.*
+!.env.example
+/.venv/
+/.claude/settings.local.json
+*.zip

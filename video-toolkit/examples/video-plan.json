@@ -1,0 +1,17 @@
+{
+  "demo": true,
+  "title": "通学路の横断歩道",
+  "cuts": "cuts.json",
+  "scenes": [
+    {"kind": "hook", "title": "横断歩道を見やすくできる？", "motif": "road", "narration": "audio/hook.wav",
+      "subtitles": [{"start_s": 0, "end_s": 3.41, "text": "通学路の横断歩道、もっと見やすくできる？"}]},
+    {"kind": "question", "clip_id": "question-01",
+      "subtitles": [{"start_s": 0.15, "end_s": 2.56, "text": "通学路の横断歩道を確認してください。"}]},
+    {"kind": "explanation", "title": "現地で見ること", "narration": "audio/explanation.wav",
+      "diagram": [{"label": "子どもが見えるか", "icon": "person"}, {"label": "車の流れ", "icon": "road"}],
+      "subtitles": [{"start_s": 0, "end_s": 2.1, "text": "車から子どもが見えるか"},
+                    {"start_s": 2.1, "end_s": 4.36, "text": "道の見通しと車の流れを確認します。"}]},
+    {"kind": "answer", "clip_id": "answer-01",
+      "subtitles": [{"start_s": 0.15, "end_s": 2.53, "text": "現地を確認し、対応を検討します。"}]}
+  ]
+}

@@ -1,0 +1,2 @@
+-r requirements-collect.txt
+Pillow>=10,<15
