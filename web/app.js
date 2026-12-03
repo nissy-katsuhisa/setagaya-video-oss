@@ -113,7 +113,7 @@ function showDialog(title, kind, body, path = null) {
   if (!modal.open) modal.showModal();
   modal.scrollTop = 0;
   modalBody.scrollTop = 0;
-  closeButton.focus();
+  closeButton.focus({ preventScroll: true });
 }
 
 function videoPath(url) {
