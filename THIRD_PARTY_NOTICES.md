@@ -16,3 +16,7 @@
 | 動画の確認・書き出し | [FFmpegとffprobe](https://ffmpeg.org/legal.html)。使用するビルドに応じて適用条件が異なります。書き出しには libx264 が必要です。 |
 | サンプル映像の作り直し | [Pillow](https://github.com/python-pillow/Pillow/blob/main/LICENSE) と手元の日本語フォント。フォント本体の利用条件は配布元で確認してください。 |
 | AI構成案 | [Claude Code](https://code.claude.com/docs/)。利用条件は提供元に従います。 |
+| ナレーション | [Gemini APIの音声生成](https://ai.google.dev/gemini-api/docs/speech-generation)。利用条件は提供元に従います。 |
+| 冒頭の3D地図 | [Three.jsの同梱ライセンス](.claude/skills/council-video-design/references/setagaya-opening/three/LICENSE) と [OpenStreetMapの地図データ](https://www.openstreetmap.org/copyright)。 |
+
+既存作品から切り出したデザイン参照画像の出典は、[画像別の元動画と時刻](.claude/skills/council-video-design/references/existing-video-frames/README.md) に記載しています。議会映像の静止画は元の利用条件に従います。

@@ -100,6 +100,16 @@ python render.py local/editorial/school-lunch/cuts.json local/editorial/school-l
 
 元MP4のSHA-256、映像・音声、再生時間、指定区間を検証します。構成案に採用された区間だけが `cuts.json` に入ります。質問・答弁の両区間が揃った場合は `verified_clips`、照合待ちがある場合は `draft_waiting_materials` です。`render.py` が書き出すのは原音の切り抜きをつないだMP4です。図解やナレーションは構成書に沿って制作します。
 
+## ナレーションを作る
+
+Gemini APIキーは環境変数 `GEMINI_API_KEY` または `~/.config/gemini/api_key` に設定します。ファイルにはキーだけを1行で保存します。FFmpegをPATHに入れ、台本をUTF-8で保存してから実行します。
+
+```sh
+python gemini_tts.py --text-file local/narration.txt --output local/narration.wav
+```
+
+既定は `gemini-3.8-flash-tts` の Leda です。モデルと声は `--model`・`--voice`、速度は `--tempo` で指定できます。WAVは48 kHz・モノラルで書き出します。確認済みのWAVは再編集で使い回せます。
+
 ## 自分の素材を使う
 
 FFmpeg 5.1以上とffprobeをPATHに入れます。書き出しにはlibx264を含むFFmpegが必要です。`examples/catalog.json` を参考に、別のフォルダにカタログと素材を置きます。カタログには動画・資料の相対パスを指定します。資料はMarkdown、JSON、CSV、テキストに対応します。カタログと切り抜き設定はUTF-8で保存します。BOM付きのUTF-8も読み込めます。

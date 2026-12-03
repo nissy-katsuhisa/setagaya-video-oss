@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="ja"><meta charset="utf-8">
+<title>世田谷区の俯瞰アニメーション</title>
+<canvas id="c" width="720" height="1280"></canvas>
+<script src="motion-kit.js"></script>
+<script type="module">
+import * as THREE from "./three/three.module.js";
+const W = 1080, H = 1920;
+const C = { sky: "#DDF0FA" };
+const { seg, E, lerp } = K;
+const R = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+R.setPixelRatio(1); R.setSize(W, H); R.outputColorSpace = THREE.SRGBColorSpace;
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+const MAP = await (await fetch("hook/map.json")).json();
+const hs = new THREE.Scene();
+hs.background = new THREE.Color(C.sky);
+hs.fog = new THREE.Fog(C.sky, 1400, 3600);
+hs.add(new THREE.HemisphereLight(0xffffff, 0x9aa6d6, 1.3));
+const hsun = new THREE.DirectionalLight(0xffffff, 1.9); hsun.position.set(-300, 900, 500); hs.add(hsun);
+const hcam = new THREE.PerspectiveCamera(38, W / H, 2, 5000);
+const hmat = (hex) => new THREE.MeshLambertMaterial({ color: hex, flatShading: true });
+{ const g = new THREE.Mesh(new THREE.PlaneGeometry(9000, 9000), hmat("#CFE6F1")); g.rotation.x = -Math.PI / 2; g.position.y = -0.3; hs.add(g); }   // 地面（区の外）
+const setagayaLayers = [];
+for (const w of MAP.wards) {
+  const seta = w.name === "世田谷区";
+  for (const ring of w.rings) {
+    const sh = new THREE.Shape(ring.map(([x, z]) => new THREE.Vector2(x, -z)));
+    const g = new THREE.ExtrudeGeometry(sh, { depth: seta ? 10 : 2, bevelEnabled: false });
+    const m = new THREE.Mesh(g, hmat(seta ? "#7FD3B6" : "#E6E2F8")); m.rotation.x = -Math.PI / 2; hs.add(m);
+    const e = new THREE.LineSegments(new THREE.EdgesGeometry(g, 30), new THREE.LineBasicMaterial({ color: seta ? 0x2f3e78 : 0xffffff }));
+    e.rotation.x = -Math.PI / 2; hs.add(e);
+    if (seta) setagayaLayers.push(m, e);
+  }
+}
+
+const TD = MAP.todoroki;
+const allC = MAP.wards.flatMap((w) => [w.center]);
+const C23 = [allC.reduce((a, c) => a + c[0], 0) / allC.length, allC.reduce((a, c) => a + c[1], 0) / allC.length];
+const SETA = MAP.wards.find((w) => w.name === "世田谷区").center;
+const HKEYS = [   // [秒, カメラ位置, 注視点]
+  [0.0, [C23[0] - 120, 1500, C23[1] + 1250], [C23[0], 0, C23[1]]],
+  [0.9, [C23[0] - 200, 1150, C23[1] + 1000], [C23[0] - 60, 0, C23[1] + 20]],
+  [2.0, [SETA[0], 470, SETA[1] + 470], [SETA[0], 6, SETA[1] + 10]],
+  [3.15, [SETA[0] + 10, 430, SETA[1] + 430], [SETA[0] + 4, 6, SETA[1] + 18]],
+  [4.2, [TD[0] + 20, 120, TD[1] + 150], [TD[0], 8, TD[1]]],
+];
+const hproj = (x, y, z) => { const v = new THREE.Vector3(x, y, z).project(hcam); return [(v.x + 1) / 2 * W, (1 - v.y) / 2 * H, v.z]; };
+
+const markerMaterials = new Map();
+function block(parent, color, w, h, d, x, y, z, lit = true) {
+  const key = color + (lit ? ':lit' : ':flat');
+  if (!markerMaterials.has(key)) {
+    const Material = lit ? THREE.MeshLambertMaterial : THREE.MeshBasicMaterial;
+    markerMaterials.set(key, new Material({ color }));
+  }
+  const part = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), markerMaterials.get(key));
+  part.position.set(x, y, z);
+  parent.add(part);
+  return part;
+}
+const themeName = new URLSearchParams(location.search).get("theme");
+const ground = 10.25;
+function screenPoint(x, y, z) {
+  const [px, py] = hproj(x, y, z);
+  return [px / 1.5, py / 1.5];
+}
+const updateTheme = themeName
+  ? (await import("./themes/" + themeName + ".js")).createTheme({
+      THREE, scene: hs, ground, block, E, seg, lerp, screenPoint
+    })
+  : () => [];
+
+window.drawMap = (t) => {
+  const tv = Math.min(t, 3.15);
+  const up = E.outBack(seg(tv, 0.8, 1.5));
+  for (const layer of setagayaLayers) layer.scale.z = lerp(0.2, 1, up);
+  let i = HKEYS.findIndex((k) => tv < k[0]); if (i < 0) i = HKEYS.length - 1; if (i === 0) i = 1;
+  const [ta, pa, la] = HKEYS[i - 1], [tb, pb, lb] = HKEYS[i];
+  const u = (i === HKEYS.length - 1 ? E.inCubic : E.inOutCubic)(seg(tv, ta, tb));
+  const look = la.map((v, j) => lerp(v, lb[j], u));
+  const breathe = 1 - 0.06 * Math.pow(Math.sin(Math.PI * Math.max(0, tv - 2.0) / 1.6), 2) * (tv > 2.0 && tv < 3.15 ? 1 : 0);
+  const pos = pa.map((v, j) => look[j] + (lerp(v, pb[j], u) - look[j]) * breathe);
+  hcam.position.set(...pos); hcam.lookAt(...look); hcam.zoom = 1 + .034 * E.inOutCubic(seg(t, 3.15, 5)); hcam.updateProjectionMatrix();
+  const labels = updateTheme(t);
+  R.render(hs, hcam);
+  ctx.drawImage(R.domElement, 0, 0, canvas.width, canvas.height);
+
+  ctx.font = "18px sans-serif";
+  ctx.fillStyle = "#385464";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText("地図 " + MAP.attribution, canvas.width / 2, 1090);
+
+  ctx.font = 'bold 27px "Noto Sans CJK JP", "Hiragino Sans", sans-serif';
+  for (const [label, [x, y]] of labels) {
+    const width = ctx.measureText(label).width + 28;
+    ctx.fillStyle = "#f6fbff";
+    ctx.beginPath();
+    ctx.roundRect(x - width / 2, y - 20, width, 40, 13);
+    ctx.fill();
+    ctx.fillStyle = "#174a43";
+    ctx.fillText(label, x, y);
+  }
+  return canvas.toDataURL("image/png").split(",")[1];
+};
+</script>
+</html>
