@@ -86,12 +86,8 @@ window.drawMap = (t) => {
   R.render(hs, hcam);
   ctx.drawImage(R.domElement, 0, 0, canvas.width, canvas.height);
 
-  ctx.font = "18px sans-serif";
-  ctx.fillStyle = "#385464";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText("地図 " + MAP.attribution, canvas.width / 2, 1090);
-
   ctx.font = 'bold 27px "Noto Sans CJK JP", "Hiragino Sans", sans-serif';
   for (const [label, [x, y]] of labels) {
     const width = ctx.measureText(label).width + 28;

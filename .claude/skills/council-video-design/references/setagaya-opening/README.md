@@ -25,6 +25,6 @@ Chromiumが既にPATHにある場合はその実行ファイルを使う。`--ch
 
 ## 出典
 
-地図の境界はシリーズで使用してきた OpenStreetMap データ。 `hook/map.json` に23区の輪郭・中心点と元のカメラ参照点を収録している。画面に地図の出典を表示する。 [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright)
+地図の境界はシリーズで使用してきた OpenStreetMap データ。 `hook/map.json` に23区の輪郭・中心点と元のカメラ参照点を収録している。地図の出典とリンクは構成書と公開時の概要欄に記載する。背景MP4のメタデータにも記録する。 [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright)
 
 Three.jsのライセンスは同梱の [LICENSE](three/LICENSE) を参照。

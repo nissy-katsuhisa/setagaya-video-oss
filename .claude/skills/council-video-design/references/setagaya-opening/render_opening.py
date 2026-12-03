@@ -31,6 +31,7 @@ def render(output, theme, chromium):
         "-vcodec", "png", "-i", "-", "-an", "-vf", "scale=1080:1920:flags=lanczos,setsar=1",
         "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-crf", "18",
         "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+        "-metadata", "comment=Map data © OpenStreetMap contributors, https://www.openstreetmap.org/copyright",
     ]
     if chromium:
         browser_options = {"executable_path": chromium}
