@@ -1,13 +1,14 @@
 "use strict";
 
-const { videos, files, observedAt, demo } = window.councilCatalog;
+const { videos, files, observedAt } = window.councilCatalog;
 const main = document.querySelector("#content");
 const modal = document.querySelector("#viewer");
 const modalTitle = document.querySelector("#viewer-title");
 const modalPath = document.querySelector("#viewer-path");
 const modalBody = document.querySelector("#viewer-content");
 const closeButton = document.querySelector(".close-button");
-const routes = { flow: "制作フロー", videos: "完成動画", data: "保存データ" };
+const routes = { dashboard: "ダッシュボード", data: "保存データ" };
+const videoPageSize = 12;
 
 function node(tag, className, ...content) {
   const element = document.createElement(tag);
@@ -56,6 +57,7 @@ function videoCard(video) {
   const image = node("img");
   image.src = video.poster;
   image.alt = "";
+  image.loading = "lazy";
   const play = node("span", "play");
   play.setAttribute("aria-hidden", "true");
   const length = node("span", "duration", minuteStamp(video.duration));
@@ -72,19 +74,33 @@ function overview() {
   const flow = node("ol", "flow", ...steps.map(step => node("li", "flow-stage", step)));
   flow.tabIndex = 0;
   flow.setAttribute("aria-label", "制作フローの手順");
+  const heading = node("h2", "section-heading", "完成動画");
+  heading.id = "completed-videos";
+  const section = node("section", "", heading);
+  section.setAttribute("aria-labelledby", heading.id);
+  if (!videos.length) {
+    section.append(node("p", "empty", "登録された動画がありません。"));
+  } else {
+    const gallery = node("div", "gallery", ...videos.slice(0, videoPageSize).map(videoCard));
+    gallery.id = "video-gallery";
+    section.append(gallery);
+    if (videos.length > videoPageSize) {
+      let displayed = videoPageSize;
+      const more = button("もっと見る", "secondary more-button", () => {
+        const cards = videos.slice(displayed, displayed + videoPageSize).map(videoCard);
+        gallery.append(...cards);
+        displayed += cards.length;
+        cards[0].focus({ preventScroll: true });
+        if (displayed === videos.length) more.parentElement.remove();
+      });
+      more.setAttribute("aria-controls", gallery.id);
+      section.append(node("div", "gallery-footer", more));
+    }
+  }
   return [
-    header("制作フロー"),
+    header("ダッシュボード"),
     flow,
-    node("div", "section-heading", node("h2", "", "完成動画"),
-      link("すべて見る →", "#videos")),
-    node("div", "gallery", ...videos.slice(0, 3).map(videoCard))
-  ];
-}
-
-function library() {
-  return [
-    header("完成動画", demo ? "架空の質疑を使ったサンプル1本" : videos.length + "本"),
-    node("div", "gallery all", ...videos.map(videoCard))
+    section,
   ];
 }
 
@@ -342,15 +358,15 @@ function viewDocument(file) {
 
 function renderPage(focus = false) {
   const slug = location.hash.slice(1);
-  const route = Object.hasOwn(routes, slug) ? slug : "flow";
+  const route = Object.hasOwn(routes, slug) ? slug : "dashboard";
   if (modal.open) modal.close();
   for (const a of document.querySelectorAll("nav a")) {
     if (a.dataset.page === route) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   }
-  const content = route === "flow" ? overview() : route === "videos" ? library() : storage();
+  const content = route === "data" ? storage() : overview();
   main.replaceChildren(node("div", "shell", ...content));
-  document.title = routes[route] + " | 世田谷区議会動画";
+  document.title = routes[route] + " | 丸見え世田谷区議会";
   if (focus) {
     main.focus({ preventScroll: true });
     scrollTo(0, 0);
