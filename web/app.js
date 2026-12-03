@@ -260,7 +260,9 @@ function storage() {
   refresh();
   return [
     header("保存データ", observedAt ? "収集台帳の記録時点 " + naturalDate(observedAt) : "このプロジェクトに登録された資料。"),
-    node("div", "tools", filters, search), frame
+    node("div", "tools", filters, search), frame,
+    node("footer", "map-credit", "地図アイコン ",
+      external("© OpenStreetMap contributors", "https://www.openstreetmap.org/copyright"))
   ];
 }
 

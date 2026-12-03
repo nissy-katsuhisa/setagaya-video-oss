@@ -33,15 +33,7 @@ button { cursor: pointer; }
   white-space: nowrap;
 }
 .brand-mark {
-  flex: 0 0 29px; height: 32px; display: grid; place-items: center; color: var(--accent);
-}
-.brand-mark::before, .brand-mark::after { content: ""; grid-area: 1 / 1; }
-.brand-mark::before {
-  width: 18px; height: 18px; border: 1.5px solid; border-radius: 72% 12%;
-  transform: rotate(45deg);
-}
-.brand-mark::after {
-  width: 6px; height: 6px; border-radius: 50%; background: currentColor;
+  display: block; flex: 0 0 32px; width: 32px; height: 32px;
 }
 nav { display: grid; gap: 6px; margin: 40px 0; }
 nav a {
@@ -148,6 +140,8 @@ tr:last-child td { border-bottom: 0; }
 }
 .action:hover { text-decoration: underline; }
 .empty { margin: 0; padding: 26px 18px; color: var(--muted); font-size: 13px; }
+.map-credit { margin-top: 16px; color: var(--muted); font-size: 12px; }
+.map-credit a { color: inherit; font-size: inherit; font-weight: 500; }
 dialog {
   width: min(860px, calc(100% - 32px)); max-height: calc(100dvh - 30px); border: 1px solid var(--line);
   border-radius: 18px; padding: 0; color: inherit; background: #fff; box-shadow: 0 20px 90px #112b2340;
@@ -264,13 +258,14 @@ dialog[data-kind="video"] #viewer-content { min-height: 0; padding: clamp(15px, 
 }
 @media (max-width: 1050px) {
   .sidebar { width: 184px; padding-inline: 11px; }
+  .brand { gap: 8px; padding-left: 2px; font-size: 14px; }
+  .brand-mark { width: 30px; height: 30px; flex-basis: 30px; }
   .main { margin-left: 184px; }
   .gallery { gap: 14px; }
 }
 @media (max-width: 799px) {
   .sidebar { width: auto; position: sticky; top: 0; z-index: 4; padding: 13px 17px 0; border: 0; border-bottom: 1px solid var(--line); }
-  .brand { padding: 0; }
-  .brand-mark { height: 28px; flex-basis: 28px; }
+  .brand { padding: 0; font-size: 15px; }
   nav { display: flex; margin: 8px 0 5px; gap: 5px; }
   nav a { min-height: 39px; padding: 0 10px; gap: 7px; font-size: 12px; }
   .main { margin: 0; padding: 25px 18px 44px; }
