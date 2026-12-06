@@ -91,25 +91,46 @@ python video-toolkit/instagram_loop.py evaluate
 
 主指標は両窓がそろう同一取得元の自アカウント実績を優先し、24時間の過去平均と同じ指標の過去最良値との開きを、その指標の判定基準で割って比較する。データが十分でないときは、利用可能な指標を暫定採用し、両窓の候補がなければ冒頭離脱率を使う。初期の改善基準は、冒頭3秒の離脱率が過去平均より3ポイント以上低いこと。リーチ系は過去平均を分母に10%以上の改善を初期値とする。比較対象2本未満、必要な実測なし、またはリーチの過去平均がゼロの場合は保留する。次の仮説には直近の判定と差が渡る。同じ主指標で改善が見えなかった変更は次回の候補から優先的に外す。
 
-## 既存 Sites への反映
+## Cloud 間の引き継ぎと既存 Sites
 
-[まる見え杉並区議会](https://suginami-reels-insights.nissy-fortst.chatgpt.site) の Site ID は `appgprj_6b13d132a4cc819194f35cbf3676d74b`。既存の Site ソースを Sites コネクタの `get_site` と `create_source_repository_write_credential` で取得し、閲覧設定と現在のブランチを確認する。
+[まる見え杉並区議会](https://suginami-reels-insights.nissy-fortst.chatgpt.site) の Site ID は `appgprj_6b13d132a4cc819194f35cbf3676d74b`。既存 Site の所有者アクセス内に Cloudflare R2 を接続し、SQLite のバックアップと制作データを共有する。対象は `local/publishing/`、`local/reel-analysis/`、`local/editorial/`、`local/collection/`、`local/assets/`。DB とファイルはハッシュを検証して復元する。古い版からの書き込みは拒否されるため、その場合は作業ディレクトリを保全し、新しいチェックアウトで最新の版から再開する。
+
+各 Cloud 実行は既存 Site の `get_site` から当該 Site 専用のサービス認証を実行時に取得する。ツール内のメモリに保持し、端末にはエコーを切った標準入力から1行で渡す。値をユーザー向け出力やコマンド引数に出さない。自分の Cloud 環境に別途秘密として注入する場合の名前は `SUGINAMI_SITES_SERVICE_TOKEN`。
 
 ```sh
-python video-toolkit/instagram_loop.py export-sites /path/to/existing/site-checkout
+python video-toolkit/instagram_cloud.py --secret-stdin restore
+python video-toolkit/instagram_cloud.py --secret-stdin save
 ```
 
-`cycle --d1-api --site-checkout /path/to/existing/site-checkout` でも評価・企画の後に同じ書き出しを行う。直近の同期・評価で引き継いだ値を、その実行の終了時に出力する。
+初回の確定台帳だけは `save --initialize` で登録する。次の独立した Cloud タスクでは最新版の `main` をチェックアウトし、空の `local/` に復元したうえで `python video-toolkit/instagram_loop.py state` と `baseline --d1-api` を実行する。台帳・参考分析・制作素材と D1 の認証が引き継がれることを確認する。環境設定を更新した場合は Republish した環境を選ぶ。
 
-`dist/hypotheses.json` に既存グリッドの形式で反映する。既存カードは保持し、同じ実験 ID は更新する。出力には変更前後、動画別の24時間・72時間の値、2本平均と過去平均との差が入る。欠測は Site に「—」で表示される。旧測定やプレビューは既存 Site のソースに残る。
+`save` は台帳と検証グリッドの表示データを同じ版に保存する。元からあるカードも引き続き表示される。保存時に既存 Site の `hypotheses.json` から実験データを読み戻す。定期更新で Site の再デプロイを行う必要はない。公開 GitHub に実際の台帳・作業素材・計測値をコミットしない。
 
-既存 Site は静的配信なので、`changed: true` の場合だけ Site の専用リポジトリへ `dist/hypotheses.json` をコミット・プッシュする。プッシュした同じコミットから `.openai/hosting.json` と `dist/` のアーカイブを作り、現行の閲覧範囲に沿って Sites のバージョン保存・公開ツールを使う。所有者のみなら `save_version_and_deploy_private` を使用し、一般公開・共有範囲を変更する操作は行わない。デプロイが成功し、公開されたグリッドが対象版を参照するところまで確認する。Git アクセストークンは実行時だけに使う。公開 GitHub の作業リポジトリに Site のデータやプレビューをコピーしない。
+## Cloud の制作タスク
 
-## 定期実行を有効にする前の確認
+制作と審査用に別々の Codex Cloud 実行を使う。同じ台帳を共有するため、制作と審査の実行時刻には余裕を持たせる。
 
-- Cloud の同じ永続作業領域を次回実行にも割り当てる。リポジトリのチェックアウトだけでなく `local/publishing/`、`local/reel-analysis/`、収集済み原録画・制作入力・フォントを引き継ぐ。SQLite は書き込み可能な共有領域に1つ置く。Cloud の別インスタンスでディスクが初期化される構成の場合は、永続ストレージからの復元と書き戻しを先に準備し、同じ台帳に並行して別々のコピーを書かない。
-- `python video-toolkit/instagram_loop.py state --include local/publishing/d1-observations.sql` を実行する。独自 SQL を使わない場合は `--include` を省く。次の独立した Cloud 実行で照合し、台帳・参考分析・制作ファイル・設定が同じことを確認する。シークレットは設定有無だけが表示されるので、実際の読み取りは `baseline --d1-api` の成功で確認する。
-- 次の Cloud 実行で Sites 専用リポジトリの読み取り・書き込み権限が引き継がれることも確認する。その後、JST で毎日 `cycle` を実行する Codex タスクを登録する。毎日評価し、3日ごとの `registered` または `already_registered` で当日分の指示を開き、未完了計画の制作と独立審査を進める。計測は既存15分 Cron を使うため、Codex は過去の観測から指定窓を拾える。同期・評価後に Site の差分を反映し、実行結果に同期件数、未リンクの投稿、判定保留の理由、Site の反映状態を残す。
-- D1 のスキーマと認証、次回 Cloud の永続化、Sites の書き込み経路が未確認の場合は、定期実行を有効にする前に実行結果を確認する。
+1. 新しい作業領域でリポジトリの `main` を開き、`python -m pip install -r video-toolkit/requirements-collect.txt -r video-toolkit/requirements.txt` で既存制作キットの依存関係を用意する。
+2. `python video-toolkit/instagram_run.py --secret-stdin cycle --anchor YYYY-MM-DD` を実行する。共有状態の復元、公開結果の受け取り、杉並区議会の公式録画一覧からの議題候補補充、D1 同期、評価、当日分の制作指示の発行、Sites への書き戻しまでを実行する。初回の `--anchor` を以降も保持する。比較対象が2本未満でも制作指示を出す。
+3. `work` の `produce` だけを制作する。`python video-toolkit/instagram_run.py gather 計画ID` で、その議題の公式録画を保存する。公式会議録や録画から、同じ論点について質問・答弁それぞれの発言者、正確な開始・終了秒、引用箇所を確認し、既存の照合形式に各発言の `quote` を加えた `evidence.json` を作る。引用や時刻を確認できない場合は根拠が揃うまで制作を待つ。
+4. `python video-toolkit/instagram_run.py prepare 計画ID local/…/evidence.json` が出力する構成指示とスキーマから、同じフォルダーに `result.json` を作る。画面の字幕は短くし、公式の決定と検討中の説明を区別する。`python video-toolkit/instagram_run.py render 計画ID --producer 制作実行ID` で既存の日本語TTSとレンダラーを使い、当該実験の変更を映像に適用する。共通の冒頭素材を `local/assets/suginami-opening.mp4` で再利用する。
+5. 完成した候補に対して `review-request.json` が作られたら、制作実行で `instagram_cloud.py --secret-stdin save` を実行する。失敗した議題についても照合途中の資料を同じ方法で保存し、次回に再開できるようにする。
 
-回帰テストは `video-toolkit` 内で `python -m unittest discover -s tests -v` を実行する。テストの台帳と計測値は一時領域に作成する。
+## 独立審査と既存の投稿フロー
+
+1. 独立した Cloud タスクで `instagram_cloud.py --secret-stdin restore` と `instagram_run.py orders` を実行する。`independent_review` の計画を対象に、制作時の回答から独立して公式資料と録画を確認し、完成MP4の映像・音声・字幕と照合する。レビューはファイルの版に紐づけ、肯定が確認できない検査を通過扱いにしない。
+2. 事実・変更・再生の検査結果を既存のレビュー形式に記入し、`python video-toolkit/instagram_run.py review 計画ID local/…/review.json` を実行する。承認済みの計画には素材のハッシュを添えた `publication-handoff.json` が発行される。レビュー後に `instagram_cloud.py --secret-stdin save` で共有状態とダッシュボードを更新する。
+3. 既存の投稿フローは承認済みの `publication-handoff.json` と完成ファイルを使う。Instagram が公開完了を返した時点で、投稿フロー側が元の `plan_id` と公開結果を次のどちらかの形式で記録する。同じ公開情報の再送は同じ結果を返し、異なる情報による上書きは拒否される。予定や公開失敗は受け渡しの対象外。
+
+```sh
+python video-toolkit/instagram_cloud.py --secret-stdin publication 計画ID --media-id InstagramメディアID
+python video-toolkit/instagram_cloud.py --secret-stdin publication 計画ID --permalink https://www.instagram.com/reel/SHORTCODE/
+```
+
+次回の制作タスクでこの結果を取り込み、D1 で確認した投稿に紐づける。D1 に未収録の公開結果は後日再照合する。手動で同期して公開時刻を確認する場合は従来の `bind` と `evaluate` も利用できる。
+
+## 定期実行の確認
+
+JST の毎日の制作タスクで最新のD1を取り込み、3日ごとの起点日に2本を登録する。独立した審査タスクでは準備済みの候補だけを確認する。72時間の観測は既存 Worker の15分 Cron を使う。Cloud側の作業結果には台帳の版、評価件数、制作・審査待ち、公開待ち、ダッシュボードへの反映状況を記録する。
+
+本番の定期登録前に、別の Cloud 実行で共有状態の復元、本番 D1 の読み取りと Sites の読み書きを確認する。テストだけを実行する場合は `video-toolkit` 内で `python -m unittest discover -s tests -v` を使う。テストの台帳と計測値は一時領域に作成する。

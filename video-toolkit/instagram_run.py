@@ -1,0 +1,202 @@
+"""Coordinate cloud state, official intake, production, and independent review."""
+import argparse
+from datetime import date, datetime, timezone
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+from urllib.error import URLError
+
+import editorial
+import gemini_tts
+from instagram_cloud import Storage, local_receipts, restore, save
+from instagram_ledger import ledger
+from instagram_loop import run
+from instagram_planning import read_json
+from instagram_production import render, review, selected_plan, write_json
+from suginami_sources import discover, download
+
+
+def locations(local):
+    return (local / "publishing" / "social.sqlite3", local / "publishing" / "experiments",
+            local / "collection" / "suginami", local / "publishing" / "suginami-topics.json")
+
+
+def work_orders(db, root):
+    rows = db.execute("""
+        SELECT p.id, p.status, p.experiment_id, p.artifact_json, x.post_id
+        FROM plans p LEFT JOIN experiment_posts x ON x.plan_id=p.id
+        ORDER BY p.planned_date, p.slot
+    """)
+    ready = []
+    open_ = []
+    for row in rows:
+        if row["post_id"]:
+            continue
+        entry = selected_plan(db, row["id"])
+        folder = root / row["id"]
+        write_json(folder / "production.json", entry)
+        if row["status"] == "review":
+            artifact = json.loads(row["artifact_json"])
+            write_json(folder / "review-request.json", entry | {"artifact": artifact})
+            open_.append({"plan_id": row["id"], "action": "independent_review"})
+        elif row["status"] == "ready":
+            artifact = json.loads(row["artifact_json"])
+            handoff = {"plan_id": row["id"], "planned_date": entry["planned_date"],
+                       "title": entry["title"], "path": artifact["video"], "sha256": artifact["video_sha256"]}
+            write_json(folder / "publication-handoff.json", handoff)
+            ready.append(handoff)
+        else:
+            open_.append({"plan_id": row["id"], "action": "produce", "topic_id": entry["topic_id"]})
+    return {"work": open_, "ready": ready}
+
+
+def cloud_cycle(local, store, *, refresh=True, anchor=None):
+    restored = restore(local, store)
+    receipts = local_receipts(local, store)
+    database, production, sources, queue = locations(local)
+    gathered = None
+    if refresh:
+        try:
+            gathered = discover(sources, queue)
+        except (OSError, ValueError, ImportError) as error:
+            gathered = {"status": "source_unavailable", "reason": str(error)}
+    args = SimpleNamespace(command="cycle", topics=queue, references=local / "reel-analysis", anchor=anchor,
+                           receipts=local / "publishing" / "instagram-publications", d1_api=True,
+                           wrangler_database=None, wrangler_config=None, d1_query=None, site_checkout=None)
+    with ledger(database) as db:
+        outcome = run(db, args, datetime.now(timezone.utc))
+        work = work_orders(db, production)
+    saved = save(local, store)
+    return {"restored": restored, "received": receipts, "sources": gathered, "cycle": outcome,
+            **work, "saved": saved}
+
+
+def gather_plan(local, plan_id):
+    database, _, collection, _ = locations(local)
+    with ledger(database) as db:
+        plan = selected_plan(db, plan_id)
+    recording = download(collection, plan["topic_id"])
+    return {"plan": plan, "recording": recording, "input": str(collection)}
+
+
+def editorial_packet(local, plan_id, evidence):
+    database, _, collection, _ = locations(local)
+    with ledger(database) as db:
+        plan = selected_plan(db, plan_id)
+    target = local / "editorial" / plan_id
+    clips = read_json(evidence)["clips"]
+    if len(clips) != 2 or {clip["role"] for clip in clips} != {"question", "answer"} or any(
+            not clip.get("quote", "").strip() or clip["question_id"] != plan["topic_id"] for clip in clips):
+        raise ValueError("同じ議題の質問・答弁を各1件、元録画の秒数と実際の発言を記録してください")
+    args = SimpleNamespace(data=collection, out=target, date=[], topic=[], ward="suginami",
+                           question_id=plan["topic_id"], verified=evidence)
+    editorial.prepare(args)
+    write_json(target / "evidence.json", {"clips": clips})
+    return {"plan_id": plan_id, "folder": str(target), "instructions": str(target / "prompt.md")}
+
+
+def shared_opening(local):
+    path = local / "assets" / "suginami-opening.mp4"
+    if not path.is_file():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=path.parent) as folder:
+            output = Path(folder) / path.name
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi",
+                            "-i", "color=c=0x48695f:s=1080x1920:r=30", "-t", "5", "-threads", "2",
+                            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(output)], check=True)
+            output.replace(path)
+    return path
+
+
+def finish_candidate(local, plan_id, producer, font):
+    from make_video import check_audio
+
+    database, production, _, _ = locations(local)
+    target = local / "editorial" / plan_id
+    model_result = read_json(target / "result.json")
+    with ledger(database) as db:
+        selected_plan(db, plan_id)
+        if editorial.finish(target, model_result, refresh_video_plan=True) != "verified_clips":
+            raise ValueError("確認済みの質問と答弁を制作計画に揃えてください")
+        base = read_json(target / "video-plan.json")
+        evidence = {item["id"]: item for item in read_json(target / "evidence.json")["clips"]}
+        for index, (scene, authored) in enumerate(zip(base["scenes"], model_result["scenes"])):
+            if scene["kind"] != authored["kind"]:
+                raise ValueError("既存の制作プランと構成案の場面が一致しません")
+            if scene.get("clip_id"):
+                quote = evidence[scene["clip_id"]]
+                # Verify the source excerpt separately. The visible caption is the concise authored label.
+                scene["subtitles"] = [{"text": authored["caption"], "start_s": 0,
+                                       "end_s": min(quote["end_s"] - quote["start_s"], 4)}]
+            else:
+                narration = target / f"narration-{index}.wav"
+                gemini_tts.render(authored["audio"], narration,
+                                  model=os.environ.get("GEMINI_TTS_MODEL") or gemini_tts.DEFAULT_MODEL,
+                                  voice=os.environ.get("GEMINI_TTS_VOICE") or gemini_tts.DEFAULT_VOICE, tempo=1.0)
+                scene["narration"] = narration.name
+                scene["narration_text"] = authored["audio"]
+                length = 3 if scene["kind"] == "hook" else min(check_audio(narration), 4)
+                scene["subtitles"] = [{"text": authored["caption"], "start_s": 0, "end_s": length}]
+        base["opening_video"] = os.path.relpath(shared_opening(local), target)
+        path = target / "render-input.json"
+        write_json(path, base)
+        result = render(db, plan_id, path, production, producer, font)
+        work_orders(db, production)
+        return result
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--local", type=Path, default=Path("local"))
+    cli.add_argument("--secret-stdin", action="store_true")
+    commands = cli.add_subparsers(dest="action", required=True)
+    tick = commands.add_parser("cycle")
+    tick.add_argument("--skip-discovery", action="store_true")
+    tick.add_argument("--anchor", type=date.fromisoformat)
+    commands.add_parser("orders")
+    source = commands.add_parser("gather")
+    source.add_argument("plan_id")
+    packet = commands.add_parser("prepare")
+    packet.add_argument("plan_id")
+    packet.add_argument("evidence", type=Path)
+    video = commands.add_parser("render")
+    video.add_argument("plan_id")
+    video.add_argument("--producer", required=True)
+    video.add_argument("--font", type=Path)
+    checked = commands.add_parser("review")
+    checked.add_argument("plan_id")
+    checked.add_argument("report", type=Path)
+    args = cli.parse_args()
+    local = args.local.resolve()
+    database, production, _, _ = locations(local)
+    try:
+        if args.action == "cycle":
+            secret = sys.stdin.readline().rstrip("\r\n") if args.secret_stdin else os.environ.get("SUGINAMI_SITES_SERVICE_TOKEN")
+            outcome = cloud_cycle(local, Storage(secret), refresh=not args.skip_discovery, anchor=args.anchor)
+        elif args.action == "gather":
+            outcome = gather_plan(local, args.plan_id)
+        elif args.action == "prepare":
+            outcome = editorial_packet(local, args.plan_id, args.evidence)
+        elif args.action == "render":
+            if not args.producer.strip():
+                raise ValueError("固有の制作セッションIDを指定してください")
+            outcome = finish_candidate(local, args.plan_id, args.producer.strip(), args.font)
+        else:
+            with ledger(database) as db:
+                if args.action == "review":
+                    result = review(db, args.plan_id, production, read_json(args.report))
+                    outcome = result | work_orders(db, production)
+                else:
+                    outcome = work_orders(db, production)
+        print(json.dumps(outcome, ensure_ascii=False, indent=2))
+    except (OSError, ValueError, KeyError, ImportError, URLError, sqlite3.Error, subprocess.SubprocessError) as error:
+        cli.exit(1, f"杉並区リールのCloud処理を続けられません。{error}\n")
+
+
+if __name__ == "__main__":
+    main()

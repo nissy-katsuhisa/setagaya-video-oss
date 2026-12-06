@@ -275,6 +275,13 @@ def verified_clips(path, data, questions, recordings):
         question["clips"].append(public)
         clips[clip_id] = dict(public, path=str(file), source_url=recording["official_url"],
                               media_sha256=digest, start_s=start, end_s=end, question_id=question_id)
+        if entry.get("quote"):
+            quote = plain(entry["quote"])
+            if not quote:
+                raise ValueError(f"録画で照合した発言を指定してください（{clip_id}）")
+            question["facts"].append({"id": f"V{clip_id}", "kind": kind, "speaker": speaker,
+                                      "url": recording["official_url"], "text": quote,
+                                      "start_s": start, "end_s": end})
     return clips
 
 
@@ -316,6 +323,7 @@ def make_prompt(questions, rules, schema_, ward="setagaya"):
         "Qは質問項目。Fは正式会議録の抜粋候補。SQとSAはそれぞれ区の質問要旨と答弁要旨。"
         "発言全体の文脈を照合できる記述を使う。Uは速報会議録の未照合の参考。"
         "答弁の要約はFの答弁またはSAで確認し、直接引用はFで確認する。"
+        "Vは元録画の指定区間で照合した発言。Vを使う場合は議場での発言として出典と区間を示す。"
         "区の決定、検討、条件付きの可能性を区別する。答弁が確認できなければ答弁資料待ちと記す。\n"
         "場面順は hook, question, explanation を1〜3場面, answer。合計30〜90秒。"
         f"最初のaudioは「{district}」で始め、テーマ名を入れる。"
@@ -332,6 +340,11 @@ def make_prompt(questions, rules, schema_, ward="setagaya"):
 def prepare(args):
     ward = getattr(args, "ward", "setagaya")
     questions = questions_from(args.data, args.date, args.topic, ward)
+    question_id = getattr(args, "question_id", None)
+    if question_id:
+        if question_id not in questions:
+            raise ValueError("指定された質問IDが収集データにありません")
+        questions = {question_id: questions[question_id]}
     keywords = [compact(topic) for topic in args.topic if len(compact(topic)) >= 2]
     groups = speech_groups(rows(args.data, "speeches.csv"))
     for question in questions.values():
@@ -397,7 +410,7 @@ def references(ids, facts):
     )
 
 
-def finish(out, result):
+def finish(out, result, *, refresh_video_plan=False):
     packet = read_json(out / "input.json")
     district = WARD_NAMES[packet.get("ward", "setagaya")]
     validate(result, schema())
@@ -481,7 +494,7 @@ def finish(out, result):
         (stage / "storyboard.md").write_text("\n".join(doc) + "\n", encoding="utf-8")
         write_json(stage / "result.json", result)
         write_json(stage / "cuts.json", {"status": status, "question_id": selected["id"], "scenes": cuts})
-        if not (out / "video-plan.json").exists():
+        if refresh_video_plan or not (out / "video-plan.json").exists():
             production_scenes = []
             for scene in scenes:
                 item = {"kind": scene["kind"], "title": scene["caption"]}
@@ -514,6 +527,7 @@ def main():
     parser.add_argument("--out", type=Path, default=Path("local/editorial/latest"))
     parser.add_argument("--date", action="append", default=[])
     parser.add_argument("--topic", action="append", default=[], help="質問見出しで絞る。複数指定はOR")
+    parser.add_argument("--question-id", help="収集データから同じ質問IDを1件だけ選ぶ")
     parser.add_argument("--ward", choices=WARD_NAMES, default="setagaya")
     parser.add_argument("--verified", type=Path, help="元映像と原音を照合した区間のJSON")
     args = parser.parse_args()
