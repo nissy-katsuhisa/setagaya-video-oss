@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from instagram_cloud import Conflict, LEDGER, local_receipts, normalized_receipt, restore, save
 from instagram_discord import approved_attachment
-from instagram_ledger import ledger, sync
+from instagram_ledger import bind, ledger, sync
 from instagram_planning import register
 from instagram_production import write_json
 from instagram_run import editorial_packet, locations, narration_settings, work_orders
@@ -138,6 +138,9 @@ class CloudPipeline(unittest.TestCase):
         [notice] = self.store.manifest["discord_ready"]
         self.assertEqual(notice["plan_id"], plan_id)
         self.assertEqual(notice["summary"], "議会で説明された内容です。")
+        self.assertIn("議会で説明された内容です。", notice["caption"])
+        self.assertFalse(notice["caption_is_published"])
+        self.assertIsNone(notice["instagram_post_id"])
         self.assertEqual(result["discord"]["queued"], 1)
         attachment = approved_attachment(self.store, self.store.manifest, plan_id, self.second)
         self.assertEqual(attachment.read_bytes(), b"approved video")
@@ -148,6 +151,18 @@ class CloudPipeline(unittest.TestCase):
         self.assertEqual(self.store.manifest["discord_ready"][0]["summary"], "")
         with self.assertRaisesRegex(ValueError, "審査済みMP4"):
             approved_attachment(self.store, self.store.manifest, plan_id, self.second)
+
+        published_id = "18083340192043518"
+        with ledger(self.local / LEDGER) as db:
+            sync(db, [{"media_id": published_id, "published_at": "2026-12-09T09:00:00+00:00",
+                       "title": "実際の投稿文章\n\n#杉並区"}])
+            bind(db, plan_id, published_id, datetime(2026, 12, 10, tzinfo=timezone.utc))
+        save(self.local, self.store)
+        posted = self.store.manifest["discord_ready"][0]
+        self.assertTrue(posted["caption_is_published"])
+        self.assertEqual(posted["caption"], "実際の投稿文章\n\n#杉並区")
+        self.assertEqual(posted["instagram_post_id"], published_id)
+        self.assertTrue(posted["published_at"].startswith("2026-12-09T09:00:00"))
 
     def test_editorial_packet_points_to_recording_after_cloud_restore(self):
         database, _, sources, topics = locations(self.local)

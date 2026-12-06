@@ -17,7 +17,7 @@ from instagram_cloud import Storage, local_receipts, restore, save
 from instagram_ledger import ledger
 from instagram_loop import run
 from instagram_planning import read_json
-from instagram_production import plan_lock, render, review, selected_plan, write_json
+from instagram_production import approved_video_plan, plan_lock, posting_caption, render, review, selected_plan, write_json
 from suginami_sources import discover, download
 
 
@@ -46,9 +46,13 @@ def work_orders(db, root):
             open_.append({"plan_id": row["id"], "action": "independent_review"})
         elif row["status"] == "ready":
             artifact = json.loads(row["artifact_json"])
+            approved = approved_video_plan(folder, artifact)
+            credits = artifact.get("credits", "")
             handoff = {"plan_id": row["id"], "planned_date": entry["planned_date"],
-                       "title": entry["title"], "path": artifact["video"], "sha256": artifact["video_sha256"],
-                       "credits": artifact.get("credits", "")}
+                       "title": approved.get("title") or entry["title"], "path": artifact["video"],
+                       "sha256": artifact["video_sha256"], "credits": credits,
+                       "caption": posting_caption(approved, entry["title"], entry["sources"], credits),
+                       "hypothesis": entry["hypothesis"]}
             write_json(folder / "publication-handoff.json", handoff)
             ready.append(handoff)
         else:

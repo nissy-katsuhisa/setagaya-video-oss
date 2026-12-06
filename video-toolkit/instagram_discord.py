@@ -73,7 +73,7 @@ def multipart_video(payload, video):
             head.encode("utf-8") + video.read_bytes() + f"\r\n--{boundary}--\r\n".encode("ascii"))
 
 
-def discord_request(url, *, payload=None, video=None):
+def discord_request(url, *, payload=None, video=None, method=None):
     headers = {"User-Agent": AGENT, "Accept": "application/json"}
     data = None
     if video is not None:
@@ -81,7 +81,7 @@ def discord_request(url, *, payload=None, video=None):
     elif payload is not None:
         headers["Content-Type"] = "application/json"
         data = json.dumps(payload, ensure_ascii=False).encode()
-    request = Request(url, headers=headers, data=data)
+    request = Request(url, headers=headers, data=data, method=method)
     try:
         with build_opener(NoDiscordRedirect()).open(request, timeout=60 if video is not None else 20) as response:
             return response.status, json.load(response)
@@ -193,6 +193,137 @@ def send_attachment(url, payload, video, workspace):
     return code, message, video
 
 
+def discord_size(text):
+    return len(text.encode("utf-16-le")) // 2
+
+
+def text_pages(text, limit):
+    pages = []
+    page, width = [], 0
+    for character in text:
+        size = 2 if ord(character) > 0xFFFF else 1
+        if width + size > limit:
+            pages.append("".join(page))
+            page, width = [], 0
+        page.append(character)
+        width += size
+    if page:
+        pages.append("".join(page))
+    return pages
+
+
+def posting_message(item):
+    from instagram_ledger import JST, time as ledger_time
+
+    published_at = item.get("published_at")
+    if published_at:
+        timestamp = ledger_time(published_at).astimezone(JST).strftime("%Y-%m-%d %H:%M JST")
+    elif item.get("planned_date"):
+        timestamp = f"{item['planned_date']}（予定日・時刻未確定）"
+    else:
+        timestamp = "未確定"
+    if item.get("caption_is_published"):
+        label = "投稿文章"
+        caption = item.get("caption") or "投稿文なし"
+    else:
+        label = "投稿文章（案）"
+        caption = item.get("caption") or "未設定"
+    heading = "Instagram公開済み" if published_at else "動画完成（独立審査済み）"
+    fields = f"**{label}**\n{caption}\n\n**仮説**\n{item.get('hypothesis') or '未記録'}\n\n**投稿日時**\n{timestamp}"
+    body = f"**{heading}｜{item['title']}**\n\n{fields}"
+    if discord_size(body) <= 2000:
+        return {"content": body, "embeds": [], "allowed_mentions": {"parse": []}}
+    if discord_size(fields) > 6000:
+        raise ValueError("Discordの通知欄に収まらない投稿文章または仮説です")
+    return {"content": f"**{heading}｜{item['title']}**", "allowed_mentions": {"parse": []},
+            "embeds": [{"description": page} for page in text_pages(fields, 4000)]}
+
+
+def delivery_record(store, plan_id):
+    state, _ = store.state()
+    return (state or {}).get("discord_deliveries", {}).get(plan_id, {})
+
+
+def record_delivery(store, plan_id, field, *, old, new):
+    from instagram_cloud import Conflict
+
+    for _ in range(3):
+        state, revision = store.state()
+        if not state or not any(item.get("plan_id") == plan_id for item in state.get("discord_ready", [])):
+            return False
+        deliveries = dict(state.get("discord_deliveries", {}))
+        record = dict(deliveries.get(plan_id, {}))
+        if record.get(field) != old:
+            return False
+        if new is None:
+            record.pop(field, None)
+        else:
+            record[field] = new
+        deliveries[plan_id] = record
+        try:
+            store.store_state(state | {"discord_deliveries": deliveries}, revision)
+            return True
+        except Conflict:
+            continue
+    raise Conflict("Discord送信記録が同時に更新されました")
+
+
+def valid_message(code, message):
+    return (code == 200 and isinstance(message, dict) and message.get("channel_id") == THREAD
+            and re.fullmatch(r"\d{17,22}", message.get("id") or ""))
+
+
+def send_posting_field(store, url, plan_id, field, payload):
+    """Send a new Discord message once, reserving the receipt before the external write."""
+    prior = delivery_record(store, plan_id).get(field)
+    if prior:
+        return prior
+    reservation = {"status": "sending", "claim": uuid4().hex}
+    if not record_delivery(store, plan_id, field, old=None, new=reservation):
+        return delivery_record(store, plan_id).get(field, {"status": "pending"})
+    code, message = discord_request(url + "?" + urlencode({"wait": "true", "thread_id": THREAD}),
+                                    payload=payload)
+    if valid_message(code, message):
+        result = {"status": "sent", "message_id": message["id"]}
+    elif code and 400 <= code < 500:
+        result = None
+    else:
+        result = {"status": "delivery_uncertain"}
+    record_delivery(store, plan_id, field, old=reservation, new=result)
+    return result or {"status": "retry_pending", "http_status": code}
+
+
+def publication_messages(store, url, item):
+    plan_id = item["plan_id"]
+    post_id = item["instagram_post_id"]
+    record = delivery_record(store, plan_id)
+    id_receipt = record.get("instagram_id")
+    if id_receipt:
+        return id_receipt if id_receipt["status"] != "sent" else None
+    details = record.get("publication_details")
+    if not details:
+        video_message = record.get("video")
+        if video_message:
+            message_id = video_message["message_id"]
+            if video_message.get("instagram_post_id") == post_id:
+                code, message = 200, {"id": message_id, "channel_id": THREAD}
+            else:
+                endpoint = f"{url}/messages/{message_id}?" + urlencode({"thread_id": THREAD})
+                code, message = discord_request(endpoint, payload=posting_message(item), method="PATCH")
+            if valid_message(code, message) and message["id"] == message_id:
+                details = {"status": "sent", "message_id": message_id}
+                if not record_delivery(store, plan_id, "publication_details", old=None, new=details):
+                    details = delivery_record(store, plan_id).get("publication_details")
+            elif code != 404:
+                return {"status": "publication_update_pending", "http_status": code}
+        if not details:
+            details = send_posting_field(store, url, plan_id, "publication_details", posting_message(item))
+    if details["status"] != "sent":
+        return details
+    return send_posting_field(store, url, plan_id, "instagram_id",
+                              {"content": post_id, "allowed_mentions": {"parse": []}})
+
+
 def notify_discord(store, *, verify_only=False):
     url, session = discord_connection(store)
     if url is None:
@@ -203,18 +334,25 @@ def notify_discord(store, *, verify_only=False):
         return {"status": verified["status"], "deliveries": []}
     sent = []
     waiting = verified.get("waiting", [])
-    manifest = store.state()[0] if waiting else None
+    manifest = store.state()[0] or {}
+    items = {item["plan_id"]: item for item in manifest.get("discord_ready", [])}
+    video_pending = set()
     for plan in waiting:
+        if plan not in items:
+            continue
+        item = items[plan]
+        payload = posting_message(item)
         with tempfile.TemporaryDirectory() as tmp:
             try:
                 video = approved_attachment(store, manifest, plan, Path(tmp))
             except (OSError, ValueError, KeyError, subprocess.SubprocessError):
                 sent.append({"plan_id": plan, "status": "video_pending"})
+                video_pending.add(plan)
                 continue
             claim = site_action(store, "claim", {"revision": revision, "plan_id": plan})
             if claim["status"] != "claimed":
                 continue
-            code, message, video = send_attachment(url, claim["payload"], video, Path(tmp))
+            code, message, video = send_attachment(url, payload, video, Path(tmp))
             receipt = {"plan_id": plan, "claim": claim["claim"], "status": "delivery_uncertain"}
             if delivered_video(code, message, video):
                 receipt.update(status="sent", channel_id=THREAD, message_id=message["id"])
@@ -222,6 +360,23 @@ def notify_discord(store, *, verify_only=False):
                 receipt["status"] = "retry_pending"
             completed = site_action(store, "finish", receipt)
             sent.append({"plan_id": plan, "http_status": code, **completed})
+            if completed["status"] == "sent":
+                record_delivery(store, plan, "video", old=None,
+                                new={"message_id": completed["message_id"],
+                                     "instagram_post_id": item.get("instagram_post_id")})
+            else:
+                video_pending.add(plan)
             if code == 429:
+                return {"status": verified["status"], "deliveries": sent}
+    publications = []
+    for item in (store.state()[0] or {}).get("discord_ready", []):
+        post_id = item.get("instagram_post_id")
+        if (item["plan_id"] in video_pending or not item.get("published_at")
+                or not isinstance(post_id, str) or not re.fullmatch(r"\d{1,22}", post_id)):
+            continue
+        result = publication_messages(store, url, item)
+        if result:
+            publications.append({"plan_id": item["plan_id"], **result})
+            if result.get("http_status") == 429:
                 break
-    return {"status": verified["status"], "deliveries": sent}
+    return {"status": verified["status"], "deliveries": sent, "publication_ids": publications}

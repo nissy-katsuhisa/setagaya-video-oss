@@ -17,7 +17,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from instagram_d1 import ACCOUNT, reel_url
 from instagram_sites import cards
-from instagram_production import sha256, write_json
+from instagram_production import approved_video_plan, posting_caption, write_json
 
 ORIGIN = "https://suginami-reels-insights.nissy-fortst.chatgpt.site"
 ROOTS = ("publishing", "editorial", "collection", "reel-analysis", "assets")
@@ -177,8 +177,12 @@ def discord_ready(db, root, indexed):
     names = {"hook_caption_scale": "冒頭字幕サイズ", "hook_caption_color": "冒頭字幕の色",
              "body_caption_scale": "本文字幕サイズ"}
     colors = {"white": "白", "yellow": "黄"}
-    query = """SELECT p.id, p.title, p.planned_date, p.sources_json, p.artifact_json, e.change_json
+    query = """SELECT p.id, p.title, p.planned_date, p.sources_json, p.artifact_json,
+                      e.change_json, e.hypothesis, post.platform_post_id AS instagram_post_id,
+                      post.published_at, post.title AS published_caption
                FROM plans p JOIN experiments e ON e.id=p.experiment_id
+               LEFT JOIN experiment_posts x ON x.plan_id=p.id
+               LEFT JOIN posts post ON post.id=x.post_id
                WHERE p.status='ready' AND p.review_json IS NOT NULL AND e.account_username=?
                ORDER BY p.planned_date,p.slot"""
     notifications = []
@@ -186,18 +190,22 @@ def discord_ready(db, root, indexed):
         if not PLAN.fullmatch(row["id"]):
             continue
         artifact = json.loads(row["artifact_json"]) if row["artifact_json"] else {}
-        plan = root / "publishing" / "experiments" / row["id"] / "video-plan.json"
-        title, summary = row["title"], ""
-        if plan.is_file() and sha256(plan) == artifact.get("plan_sha256"):
-            approved = json.loads(plan.read_text(encoding="utf-8"))
-            summary = " ".join(scene["narration_text"].strip() for scene in approved.get("scenes", [])
-                               if scene.get("kind") == "explanation" and scene.get("narration_text"))
-            title = approved.get("title", "").strip() or title
+        folder = root / "publishing" / "experiments" / row["id"]
+        approved = approved_video_plan(folder, artifact)
+        title = approved.get("title", "").strip() or row["title"]
+        summary = " ".join(scene["narration_text"].strip() for scene in approved.get("scenes", [])
+                           if scene.get("kind") == "explanation" and scene.get("narration_text"))
+        sources = json.loads(row["sources_json"])
+        confirmed_caption = row["published_caption"] is not None and row["published_at"] is not None
+        caption = row["published_caption"] if confirmed_caption else posting_caption(
+            approved, title, sources, artifact.get("credits", ""))
         change = json.loads(row["change_json"])
         before, after = (colors.get(change[value], change[value]) for value in ("from", "to"))
         notice = {"plan_id": row["id"], "title": title, "summary": summary[:1000],
-                  "planned_date": row["planned_date"], "sources": json.loads(row["sources_json"]),
-                  "change": f"{names[change['variable']]} {before} → {after}"}
+                  "planned_date": row["planned_date"], "sources": sources,
+                  "change": f"{names[change['variable']]} {before} → {after}",
+                  "caption": caption, "caption_is_published": confirmed_caption, "hypothesis": row["hypothesis"],
+                  "published_at": row["published_at"], "instagram_post_id": row["instagram_post_id"]}
         video = indexed.get(f"publishing/experiments/{row['id']}/final.mp4")
         if video and artifact.get("video") == "final.mp4" and artifact.get("video_sha256") == video["sha256"]:
             notice["video_sha256"] = video["sha256"]
@@ -209,7 +217,8 @@ def save(root, store, *, initialize=False):
     with locked(root), tempfile.TemporaryDirectory() as tmp:
         local = marker(root)
         remote, revision = store.state()
-        if revision != local.get("revision") or (revision is None and not initialize):
+        same_files = remote is not None and local.get("files") == remote["files"]
+        if (revision != local.get("revision") and not same_files) or (revision is None and not initialize):
             raise Conflict("共有状態の版が異なります。既存の作業を保全し、共有状態から再開してください")
         snapshot = Path(tmp) / "ledger.sqlite3"
         sqlite_copy((root / LEDGER), snapshot)
@@ -228,6 +237,8 @@ def save(root, store, *, initialize=False):
         manifest = {"version": 1, "files": indexed, "hypotheses": hypotheses}
         if ready:
             manifest["discord_ready"] = ready
+        if remote and remote.get("discord_deliveries"):
+            manifest["discord_deliveries"] = remote["discord_deliveries"]
         if manifest != remote:
             revision = store.store_state(manifest, revision)
         write_json(root / STAMP, {"revision": revision, "files": indexed})
@@ -243,6 +254,10 @@ def save(root, store, *, initialize=False):
                 result["discord"] = store.notify_discord()
             except (OSError, ValueError, URLError) as error:
                 result["discord"] = {"status": "pending", "reason": str(error)}
+            latest, latest_revision = store.state()
+            if latest and latest["files"] == indexed and latest_revision != revision:
+                write_json(root / STAMP, {"revision": latest_revision, "files": indexed})
+                result["revision"] = latest_revision
         return result
 
 

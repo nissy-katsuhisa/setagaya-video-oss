@@ -6,7 +6,8 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
-from instagram_discord import THREAD, delivered_video, multipart_video, post_video, send_attachment
+from instagram_discord import (THREAD, delivered_video, multipart_video, post_video, posting_message,
+                               publication_messages, send_attachment)
 
 
 class DiscordVideo(unittest.TestCase):
@@ -49,6 +50,58 @@ class DiscordVideo(unittest.TestCase):
             with patch("instagram_discord.post_video", return_value=(None, None)) as send:
                 self.assertEqual(send_attachment("url", {}, original, workspace), (None, None, original))
             self.assertEqual(send.call_count, 1)
+
+
+    def test_posting_payload_uses_confirmed_japan_time_and_full_caption(self):
+        planned = {"title": "動画", "caption": "公開用の文章\n#杉並区", "hypothesis": "冒頭の離脱が減る",
+                   "planned_date": "2026-12-09"}
+        draft = posting_message(planned)["content"]
+        self.assertIn("投稿文章（案）", draft)
+        self.assertIn("2026-12-09（予定日・時刻未確定）", draft)
+        actual = posting_message(planned | {"published_at": "2026-12-09T09:00:00+00:00",
+                                            "caption_is_published": True})["content"]
+        self.assertIn("公開用の文章\n#杉並区", actual)
+        self.assertIn("2026-12-09 18:00 JST", actual)
+        caption = "🟢" * 2100
+        long_message = posting_message(planned | {"caption": caption})
+        self.assertIn(caption, "".join(embed["description"] for embed in long_message["embeds"]))
+
+    def test_publication_updates_video_then_posts_only_the_instagram_id_once(self):
+        plan = "suginami-2026-12-09-1"
+        actual_id = "18083340192043518"
+        video_id = "1579045804511854662"
+        separate_id = "1579045804511854888"
+        item = {"plan_id": plan, "title": "動画", "caption": "公開したときの文章", "caption_is_published": True,
+                "hypothesis": "認知が改善する", "published_at": "2026-12-09T10:00:00+00:00",
+                "instagram_post_id": actual_id}
+
+        class Store:
+            state_data = {"discord_ready": [item], "discord_deliveries": {
+                plan: {"video": {"message_id": video_id}},
+            }}
+            revision = 1
+
+            def state(self):
+                return self.state_data, self.revision
+
+            def store_state(self, manifest, revision):
+                if revision != self.revision:
+                    raise AssertionError("stale fixture revision")
+                self.state_data = manifest
+                self.revision += 1
+
+        store = Store()
+        responses = [(200, {"id": key, "channel_id": THREAD}) for key in (video_id, separate_id)]
+        with patch("instagram_discord.discord_request", side_effect=responses) as request:
+            result = publication_messages(store, "https://discord.com/api/v10/webhooks/mock", item)
+            repeated = publication_messages(store, "https://discord.com/api/v10/webhooks/mock", item)
+        self.assertEqual(result["message_id"], separate_id)
+        self.assertIsNone(repeated)
+        edit, separate = request.call_args_list
+        self.assertEqual(edit.kwargs["method"], "PATCH")
+        self.assertNotIn("attachments", edit.kwargs["payload"])
+        self.assertIn("2026-12-09 19:00 JST", edit.kwargs["payload"]["content"])
+        self.assertEqual(separate.kwargs["payload"]["content"], actual_id)
 
 
 if __name__ == "__main__":

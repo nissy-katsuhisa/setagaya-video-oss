@@ -36,6 +36,24 @@ def sha256(path):
     return digest.hexdigest()
 
 
+def approved_video_plan(folder, artifact):
+    plan = folder / "video-plan.json"
+    return read_json(plan) if plan.is_file() and sha256(plan) == artifact.get("plan_sha256") else {}
+
+
+def posting_caption(approved, title, sources, credits):
+    if not approved:
+        return None
+    supplied = approved.get("post_caption")
+    if isinstance(supplied, str) and supplied.strip():
+        return supplied
+    narration = "\n".join(scene["narration_text"].strip() for scene in approved.get("scenes", [])
+                          if scene.get("kind") == "explanation" and scene.get("narration_text"))
+    references = "出典\n" + "\n".join(sources) if sources else ""
+    return "\n\n".join(part for part in (approved.get("title", "").strip() or title, narration,
+                                         references, credits) if part)
+
+
 def selected_plan(db, plan_id):
     from instagram_planning import instructions
 
