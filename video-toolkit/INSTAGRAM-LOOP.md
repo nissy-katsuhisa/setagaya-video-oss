@@ -99,6 +99,8 @@ python video-toolkit/instagram_loop.py evaluate
 python video-toolkit/instagram_loop.py export-sites /path/to/existing/site-checkout
 ```
 
+`cycle --d1-api --site-checkout /path/to/existing/site-checkout` でも評価・企画の後に同じ書き出しを行う。直近の同期・評価で引き継いだ値を、その実行の終了時に出力する。
+
 `dist/hypotheses.json` に既存グリッドの形式で反映する。既存カードは保持し、同じ実験 ID は更新する。出力には変更前後、動画別の24時間・72時間の値、2本平均と過去平均との差が入る。欠測は Site に「—」で表示される。旧測定やプレビューは既存 Site のソースに残る。
 
 既存 Site は静的配信なので、`changed: true` の場合だけ Site の専用リポジトリへ `dist/hypotheses.json` をコミット・プッシュする。プッシュした同じコミットから `.openai/hosting.json` と `dist/` のアーカイブを作り、現行の閲覧範囲に沿って Sites のバージョン保存・公開ツールを使う。所有者のみなら `save_version_and_deploy_private` を使用し、一般公開・共有範囲を変更する操作は行わない。デプロイが成功し、公開されたグリッドが対象版を参照するところまで確認する。Git アクセストークンは実行時だけに使う。公開 GitHub の作業リポジトリに Site のデータやプレビューをコピーしない。

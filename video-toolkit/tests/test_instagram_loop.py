@@ -199,6 +199,30 @@ class ImprovementLoop(unittest.TestCase):
             review(self.db, plan_id, self.folder, report | {"video_sha256": "incorrect"})
         self.assertEqual(review(self.db, plan_id, self.folder, report)["status"], "ready")
 
+    def test_cycle_links_publication_exports_and_keeps_evaluating_without_new_topics(self):
+        experiment = self.register()
+        first = instructions(self.db, experiment["experiment_id"])[0]
+        publication = self.folder / "receipts"
+        publication.mkdir()
+        (publication / "first.json").write_text(json.dumps({
+            "plan_id": first["plan_id"], "permalink": "https://instagram.com/reel/example/?igsh=foo",
+        }))
+        published = NOW + HOUR
+        row = data(MEDIA, published, 24, 32) | {"permalink": "https://www.instagram.com/reel/example/"}
+        args = parser().parse_args(["cycle", "--d1-api", "--topics", str(self.folder / "missing.json"),
+                                    "--site-checkout", str(self.site), "--receipts", str(publication)])
+        with patch("instagram_loop.sync_from_d1", side_effect=lambda db, _: sync(db, [row])):
+            result = run(self.db, args, NOW + 3 * DAY)
+            again = run(self.db, args, NOW + 3 * DAY)
+        self.assertEqual(result["planning"]["status"], "waiting_for_topics")
+        self.assertEqual(result["publication_receipts_pending"], [])
+        self.assertTrue(result["sites"]["changed"])
+        self.assertFalse(again["sites"]["changed"])
+        self.assertEqual(self.count("experiment_posts"), 1)
+        cards = json.loads((self.site / "dist" / "hypotheses.json").read_text())["hypotheses"]
+        self.assertEqual(cards[0]["posts"][0]["checkpoints"], {"24": 32})
+        self.assertEqual(cards[0]["result"]["verdict"], "inconclusive")
+
     def test_missing_cloud_secrets_and_state_does_not_create_db(self):
         args = parser().parse_args(["--db", str(self.folder / "missing.sqlite3"), "state"])
         with self.assertRaises(ValueError):

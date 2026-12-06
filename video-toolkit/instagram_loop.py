@@ -51,6 +51,7 @@ def parser():
     d1_options(cycle, required=True)
     planning_options(cycle)
     cycle.add_argument("--receipts", type=Path, default=RECEIPTS)
+    cycle.add_argument("--site-checkout", type=Path, help="評価後に既存Sitesのグリッド用JSONも更新")
     packet = commands.add_parser("instructions", help="2本分の制作指示を書き出す")
     packet.add_argument("experiment_id")
     packet.add_argument("--production-root", type=Path, default=PRODUCTION)
@@ -136,6 +137,8 @@ def run(db, args, now):
             result["planning"] = {"status": "waiting_for_topics", "reason": str(error)}
         result["open_plans"] = [dict(row) for row in db.execute(
             "SELECT id, experiment_id, status FROM plans WHERE status IN ('production', 'review') ORDER BY planned_date")]
+        if args.site_checkout:
+            result["sites"] = export_sites(db, args.site_checkout)
         return result
     if command == "instructions":
         packets = instructions(db, args.experiment_id)
