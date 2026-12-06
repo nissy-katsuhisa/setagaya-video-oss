@@ -21,6 +21,7 @@ RECORDING_FIELDS = ("id", "type", "date", "official_url", "media_file", "media_s
 SPEECH_FIELDS = ("date", "speaker", "role", "text", "official_url", "fino", "huid")
 MEETING = re.compile(r"会議日\s*[:：]\s*令和\s*(\d+)年\s*(\d+)月\s*(\d+)日")
 ITEM = re.compile(r"^\s*\d+\s*[.．]\s*(.+)")
+STREAM_PROTOCOLS = "https,tls,tcp,httpproxy,crypto"
 
 
 def page(url):
@@ -148,7 +149,7 @@ def download(folder, identifier):
         target = Path(tmp) / "recording.mp4"
         stream = manifest_url(recording)
         subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-rw_timeout", "30000000",
-                        "-protocol_whitelist", "https,tls,tcp,crypto", "-i", stream,
+                        "-protocol_whitelist", STREAM_PROTOCOLS, "-i", stream,
                         "-map", "0:v:0", "-map", "0:a:0", "-c", "copy", str(target)],
                        capture_output=True, check=True, timeout=900)
         digest, duration = inspect_recording(target)
