@@ -464,7 +464,7 @@ def finish(out, result, *, refresh_video_plan=False):
             if clip["question_id"] != selected["id"] or clip["role"] != kind:
                 raise ValueError(f"場面と照合済み素材の役割を確認してください（{clip_id}）")
             if kind == "answer" and not cited_answer:
-                raise ValueError(f"答弁の場面には正式会議録か公式の答弁要旨を引用してください（{clip_id}）")
+                raise ValueError(f"答弁の場面には会議録・公式要旨・照合した録画から答弁を引用してください（{clip_id}）")
             digest, media_duration = inspect_recording(Path(clip["path"]))
             if digest != clip["media_sha256"] or clip["end_s"] > media_duration:
                 raise ValueError(f"元MP4を用意し、切り抜き区間を照合し直してください（{clip_id}）")

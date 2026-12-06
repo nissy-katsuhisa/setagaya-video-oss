@@ -104,7 +104,8 @@ def render(db, plan_id, input_path, root, producer, font=None):
                 write_json(applied, treated)
                 staged_video.replace(video)
                 artifact = {"plan": applied.name, "video": video.name, "producer": producer,
-                            "plan_sha256": sha256(applied), "video_sha256": sha256(video)}
+                            "plan_sha256": sha256(applied), "video_sha256": sha256(video),
+                            "credits": treated.get("music_and_map_credits", "")}
                 db.execute("UPDATE plans SET status='review', artifact_json=?, review_json=NULL WHERE id=?",
                            (encode(artifact), plan_id))
     return artifact

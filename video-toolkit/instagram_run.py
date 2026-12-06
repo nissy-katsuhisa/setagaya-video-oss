@@ -17,7 +17,7 @@ from instagram_cloud import Storage, local_receipts, restore, save
 from instagram_ledger import ledger
 from instagram_loop import run
 from instagram_planning import read_json
-from instagram_production import render, review, selected_plan, write_json
+from instagram_production import plan_lock, render, review, selected_plan, write_json
 from suginami_sources import discover, download
 
 
@@ -47,7 +47,8 @@ def work_orders(db, root):
         elif row["status"] == "ready":
             artifact = json.loads(row["artifact_json"])
             handoff = {"plan_id": row["id"], "planned_date": entry["planned_date"],
-                       "title": entry["title"], "path": artifact["video"], "sha256": artifact["video_sha256"]}
+                       "title": entry["title"], "path": artifact["video"], "sha256": artifact["video_sha256"],
+                       "credits": artifact.get("credits", "")}
             write_json(folder / "publication-handoff.json", handoff)
             ready.append(handoff)
         else:
@@ -113,17 +114,53 @@ def shared_opening(local):
     return path
 
 
-def finish_candidate(local, plan_id, producer, font):
+def narration(text, path, engine):
+    if engine == "gemini":
+        gemini_tts.render(text, path, model=os.environ.get("GEMINI_TTS_MODEL") or gemini_tts.DEFAULT_MODEL,
+                          voice=os.environ.get("GEMINI_TTS_VOICE") or gemini_tts.DEFAULT_VOICE, tempo=1.0)
+        return
+    import pyopenjtalk
+    import numpy as np
+
+    samples, rate = pyopenjtalk.tts(text)
+    pcm = np.clip(samples, -32768, 32767).astype("<i2").tobytes()
+    with tempfile.TemporaryDirectory(dir=path.parent) as folder:
+        output = Path(folder) / path.name
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "s16le", "-ar", str(rate),
+                        "-ac", "1", "-i", "pipe:0", "-af", "loudnorm=I=-17:TP=-2:LRA=7",
+                        "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", str(output)], input=pcm, check=True)
+        output.replace(path)
+
+
+def narration_settings(production, experiment_id, engine):
+    folder = production / experiment_id
+    if engine == "gemini":
+        profile = {"engine": engine, "model": os.environ.get("GEMINI_TTS_MODEL") or gemini_tts.DEFAULT_MODEL,
+                   "voice": os.environ.get("GEMINI_TTS_VOICE") or gemini_tts.DEFAULT_VOICE}
+    else:
+        profile = {"engine": engine, "voice": "Mei Normal",
+                   "credit": "合成音声：HTS Voice Mei © Nagoya Institute of Technology（CC BY 3.0） "
+                             "https://creativecommons.org/licenses/by/3.0/"}
+    path = folder / "narration.json"
+    with plan_lock(folder):
+        if path.is_file() and read_json(path) != profile:
+            raise ValueError("同じ実験の2本には保存済みと同じ音声設定を使ってください")
+        write_json(path, profile)
+    return profile
+
+
+def finish_candidate(local, plan_id, producer, font, engine):
     from make_video import check_audio
 
     database, production, _, _ = locations(local)
     target = local / "editorial" / plan_id
     model_result = read_json(target / "result.json")
     with ledger(database) as db:
-        selected_plan(db, plan_id)
+        plan = selected_plan(db, plan_id)
         if editorial.finish(target, model_result, refresh_video_plan=True) != "verified_clips":
             raise ValueError("確認済みの質問と答弁を制作計画に揃えてください")
         base = read_json(target / "video-plan.json")
+        voice = narration_settings(production, plan["experiment_id"], engine)
         evidence = {item["id"]: item for item in read_json(target / "evidence.json")["clips"]}
         for index, (scene, authored) in enumerate(zip(base["scenes"], model_result["scenes"])):
             if scene["kind"] != authored["kind"]:
@@ -134,15 +171,16 @@ def finish_candidate(local, plan_id, producer, font):
                 scene["subtitles"] = [{"text": authored["caption"], "start_s": 0,
                                        "end_s": min(quote["end_s"] - quote["start_s"], 4)}]
             else:
-                narration = target / f"narration-{index}.wav"
-                gemini_tts.render(authored["audio"], narration,
-                                  model=os.environ.get("GEMINI_TTS_MODEL") or gemini_tts.DEFAULT_MODEL,
-                                  voice=os.environ.get("GEMINI_TTS_VOICE") or gemini_tts.DEFAULT_VOICE, tempo=1.0)
-                scene["narration"] = narration.name
+                audio_path = target / f"narration-{index}.wav"
+                narration(authored["audio"], audio_path, engine)
+                scene["narration"] = audio_path.name
                 scene["narration_text"] = authored["audio"]
-                length = 3 if scene["kind"] == "hook" else min(check_audio(narration), 4)
+                length = 3 if scene["kind"] == "hook" else min(check_audio(audio_path), 4)
                 scene["subtitles"] = [{"text": authored["caption"], "start_s": 0, "end_s": length}]
         base["opening_video"] = os.path.relpath(shared_opening(local), target)
+        base["narration_voice"] = voice
+        if voice.get("credit"):
+            base["music_and_map_credits"] = "\n".join(filter(None, (base.get("music_and_map_credits"), voice["credit"])))
         path = target / "render-input.json"
         write_json(path, base)
         result = render(db, plan_id, path, production, producer, font)
@@ -168,6 +206,7 @@ def main():
     video.add_argument("plan_id")
     video.add_argument("--producer", required=True)
     video.add_argument("--font", type=Path)
+    video.add_argument("--voice-engine", choices=("gemini", "openjtalk"), default="gemini")
     checked = commands.add_parser("review")
     checked.add_argument("plan_id")
     checked.add_argument("report", type=Path)
@@ -185,7 +224,7 @@ def main():
         elif args.action == "render":
             if not args.producer.strip():
                 raise ValueError("固有の制作セッションIDを指定してください")
-            outcome = finish_candidate(local, args.plan_id, args.producer.strip(), args.font)
+            outcome = finish_candidate(local, args.plan_id, args.producer.strip(), args.font, args.voice_engine)
         else:
             with ledger(database) as db:
                 if args.action == "review":

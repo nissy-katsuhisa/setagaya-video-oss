@@ -9,7 +9,7 @@ from instagram_cloud import Conflict, LEDGER, local_receipts, normalized_receipt
 from instagram_ledger import ledger, sync
 from instagram_planning import register
 from instagram_production import write_json
-from instagram_run import work_orders
+from instagram_run import narration_settings, work_orders
 
 
 class MemoryStore:
@@ -100,6 +100,13 @@ class CloudPipeline(unittest.TestCase):
         self.assertEqual(local_receipts(self.second, self.store), {"receipts": 1})
         self.assertEqual(local_receipts(self.second, self.store), {"receipts": 1})
         self.assertTrue((self.second / "publishing/instagram-publications" / (plan + ".json")).is_file())
+
+    def test_both_videos_keep_the_same_narration_voice(self):
+        profile = narration_settings(self.local, "suginami-2026-12-09", "openjtalk")
+        self.assertEqual(profile, narration_settings(self.local, "suginami-2026-12-09", "openjtalk"))
+        self.assertIn("CC BY 3.0", profile["credit"])
+        with self.assertRaises(ValueError):
+            narration_settings(self.local, "suginami-2026-12-09", "gemini")
 
 
 if __name__ == "__main__":

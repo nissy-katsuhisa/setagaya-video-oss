@@ -116,6 +116,8 @@ python video-toolkit/instagram_cloud.py --secret-stdin save
 4. `python video-toolkit/instagram_run.py prepare 計画ID local/…/evidence.json` が出力する構成指示とスキーマから、同じフォルダーに `result.json` を作る。画面の字幕は短くし、公式の決定と検討中の説明を区別する。`python video-toolkit/instagram_run.py render 計画ID --producer 制作実行ID` で既存の日本語TTSとレンダラーを使い、当該実験の変更を映像に適用する。共通の冒頭素材を `local/assets/suginami-opening.mp4` で再利用する。
 5. 完成した候補に対して `review-request.json` が作られたら、制作実行で `instagram_cloud.py --secret-stdin save` を実行する。失敗した議題についても照合途中の資料を同じ方法で保存し、次回に再開できるようにする。
 
+既存の Gemini ナレーションを使えない場合は、Cloud 内で `python -m pip install --only-binary=:all: pyopenjtalk-plus==0.4.1.post10` を実行し、実験の最初の動画から `render ... --voice-engine openjtalk` を両方に指定できる。音声設定は実験IDごとに固定する。Open JTalk の音声クレジットは MP4 と投稿引き継ぎJSONに入るので、既存投稿フローで投稿文にも反映する。
+
 ## 独立審査と既存の投稿フロー
 
 1. 独立した Cloud タスクで `instagram_cloud.py --secret-stdin restore` と `instagram_run.py orders` を実行する。`independent_review` の計画を対象に、制作時の回答から独立して公式資料と録画を確認し、完成MP4の映像・音声・字幕と照合する。レビューはファイルの版に紐づけ、肯定が確認できない検査を通過扱いにしない。
