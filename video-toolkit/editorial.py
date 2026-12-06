@@ -361,6 +361,11 @@ def prepare(args):
         "prompt": prompt, "clips": {key: {k: v for k, v in clip.items() if k != "path"}
                                     for key, clip in clips.items()},
     }, sort_keys=True)
+    for clip in clips.values():
+        try:
+            clip["path"] = os.path.relpath(clip["path"], args.out)
+        except ValueError:  # Windowsで原録画と作業フォルダーが別ドライブにある場合
+            pass
     packet = {"input_sha256": hashlib.sha256(fingerprint.encode()).hexdigest(),
               "questions": questions, "clips": clips, "ward": ward}
     args.out.mkdir(parents=True, exist_ok=True)
@@ -465,14 +470,15 @@ def finish(out, result, *, refresh_video_plan=False):
                 raise ValueError(f"場面と照合済み素材の役割を確認してください（{clip_id}）")
             if kind == "answer" and not cited_answer:
                 raise ValueError(f"答弁の場面には会議録・公式要旨・照合した録画から答弁を引用してください（{clip_id}）")
-            digest, media_duration = inspect_recording(Path(clip["path"]))
+            clip_path = (out / clip["path"]).resolve()
+            digest, media_duration = inspect_recording(clip_path)
             if digest != clip["media_sha256"] or clip["end_s"] > media_duration:
                 raise ValueError(f"元MP4を用意し、切り抜き区間を照合し直してください（{clip_id}）")
             duration = clip["duration_s"]
             try:
-                source = os.path.relpath(clip["path"], out)
+                source = os.path.relpath(clip_path, out)
             except ValueError:  # Windowsで素材と出力が別ドライブの場合
-                source = clip["path"]
+                source = str(clip_path)
             cuts.append({key: clip[key] for key in ("id", "role", "speaker", "source_url", "media_sha256",
                                                     "start_s", "end_s")} | {"source": source, "storyboard_at_s": at,
                                                                            "fact_ids": scene["fact_ids"]})

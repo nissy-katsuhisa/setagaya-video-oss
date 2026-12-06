@@ -4,12 +4,14 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from instagram_cloud import Conflict, LEDGER, local_receipts, normalized_receipt, restore, save
 from instagram_ledger import ledger, sync
 from instagram_planning import register
 from instagram_production import write_json
-from instagram_run import narration_settings, work_orders
+from instagram_run import editorial_packet, locations, narration_settings, work_orders
+from suginami_sources import QUESTION_FIELDS, RECORDING_FIELDS, SPEECH_FIELDS, topic_id, write_csv
 
 
 class MemoryStore:
@@ -107,6 +109,41 @@ class CloudPipeline(unittest.TestCase):
         self.assertIn("CC BY 3.0", profile["credit"])
         with self.assertRaises(ValueError):
             narration_settings(self.local, "suginami-2026-12-09", "gemini")
+
+    def test_editorial_packet_points_to_recording_after_cloud_restore(self):
+        database, _, sources, topics = locations(self.local)
+        url = "https://suginami.gijiroku.com/voices/g07_Video_View.asp?SrchID=123"
+        row = {"date": "2026-11-20", "speaker": "議員", "question": "議題", "official_url": url,
+               "recording_url": url, "parent": "一般質問"}
+        identifier = topic_id(row)
+        write_csv(sources / "questions.csv", QUESTION_FIELDS, [row])
+        write_csv(sources / "speeches.csv", SPEECH_FIELDS, [])
+        write_json(sources / "sources.json", {"documents": []})
+        (sources / "intake.mp4").write_bytes(b"official recording fixture")
+        write_csv(sources / "recordings.csv", RECORDING_FIELDS, [
+            {"id": "fixture", "type": "archive", "date": row["date"], "official_url": url,
+             "media_file": "intake.mp4", "media_sha256": "checked", "duration_s": 10},
+        ])
+        write_json(topics, {"topics": [
+            {"topic_id": item, "title": item, "sources": [url]} for item in (identifier, "other-topic")
+        ]})
+        with ledger(database) as db:
+            now = datetime(2026, 12, 9, tzinfo=timezone.utc)
+            plan = register(db, now, topics, self.local / "reel-analysis")["experiment_id"] + "-1"
+        evidence = self.local / "editorial" / "evidence.json"
+        write_json(evidence, {"clips": [
+            {"id": role, "recording_id": "fixture", "question_id": identifier, "role": role, "speaker": "発言者",
+             "start_s": start, "end_s": start + 1, "quote": "例示の発言"}
+            for role, start in (("question", 1), ("answer", 4))
+        ]})
+        with patch("editorial.inspect_recording", return_value=("checked", 10)):
+            editorial_packet(self.local, plan, evidence)
+        save(self.local, self.store, initialize=True)
+        restore(self.second, self.store)
+        packet = self.second / "editorial" / plan / "input.json"
+        clip = json.loads(packet.read_text())["clips"]["answer"]
+        self.assertFalse(Path(clip["path"]).is_absolute())
+        self.assertEqual((packet.parent / clip["path"]).resolve(), self.second / "collection/suginami/intake.mp4")
 
 
 if __name__ == "__main__":
