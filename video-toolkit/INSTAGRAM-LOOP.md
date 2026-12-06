@@ -22,7 +22,7 @@ python video-toolkit/instagram_loop.py baseline --d1-api
 
 Codex CLI が未ログインなら同じ Cloud で `codex login --device-auth` を開始し、表示された URL をブラウザーで開いて、その場で発行された有効なコードを入力する。D1 REST API の認証には Cloudflare トークンが必要。
 
-既定の読み取りは `posts`、`metric_snapshots`、`instagram_reel_metrics` のスナップショット形式を対象にする。接続後に `d1-schema` で本番の実テーブルを確認する。構成が異なる場合は、以下の列を返す単一の読み取りクエリを `local/publishing/d1-observations.sql` に置き、`--d1-query local/publishing/d1-observations.sql` を `baseline`、`sync`、`cycle` の D1 オプションに追加する。
+既存 Worker の本番 D1 では、`accounts` と `instagram_content` で対象アカウントと公開済みリールを特定する。Instagram が返した公開時刻とメディア ID を使い、`instagram_media` を経由して `posts` と `metric_snapshots` に紐づけ、同じ観測時刻・取得元の `instagram_reel_metrics` から離脱率を取得する。直接測定した杉並区への投稿別リーチが本番スキーマにないため、この項目は欠測になる。アカウント名を `posts` に持つスナップショット形式にも対応する。構成が異なる場合は `d1-schema` で列を確認し、以下の列を返す単一の読み取りクエリを `local/publishing/d1-observations.sql` に置いて、`--d1-query local/publishing/d1-observations.sql` を `baseline`、`sync`、`cycle` に追加する。
 
 | 出力列 | 出力内容 |
 | --- | --- |

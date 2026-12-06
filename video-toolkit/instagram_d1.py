@@ -84,8 +84,38 @@ def field(alias, name):
     return f"{alias}.{identifier(name)}" if name else "NULL"
 
 
+def worker_query():
+    """Read the existing Worker tables using the Graph media ID and publication time."""
+    return f"""
+        SELECT a.username AS account_username, CAST(c.media_id AS TEXT) AS media_id,
+               c.published_at, COALESCE(c.permalink, p.permalink) AS permalink,
+               COALESCE(c.caption, p.caption) AS title, s.observed_at, s.source,
+               r.reels_skip_rate AS hook_skip_rate, s.reach, NULL AS suginami_reach,
+               NULL AS distribution
+        FROM instagram_content c
+        JOIN accounts a ON a.id = c.account_id
+        LEFT JOIN instagram_media im ON im.media_id = c.media_id
+        LEFT JOIN posts p ON p.id = im.post_id AND p.account_id = c.account_id
+        LEFT JOIN metric_snapshots s ON s.post_id = p.id
+        LEFT JOIN instagram_reel_metrics r ON r.post_id = s.post_id
+             AND r.observed_at = s.observed_at AND r.source = s.source
+        WHERE LOWER(LTRIM(a.username, '@')) = '{ACCOUNT}' AND c.product_type = 'REELS'
+              AND c.published_at IS NOT NULL
+        """
+
+
 def default_query(tables):
-    """Query the wide snapshot schema when all its identifying columns are available."""
+    """Select the existing Worker schema or the wide snapshot schema."""
+    worker_columns = {
+        "accounts": {"id", "username"},
+        "instagram_content": {"account_id", "media_id", "published_at", "product_type", "permalink", "caption"},
+        "instagram_media": {"media_id", "post_id"},
+        "posts": {"id", "account_id", "permalink", "caption"},
+        "metric_snapshots": {"post_id", "observed_at", "source", "reach"},
+        "instagram_reel_metrics": {"post_id", "observed_at", "source", "reels_skip_rate"},
+    }
+    if all(columns.issubset(tables.get(table, ())) for table, columns in worker_columns.items()):
+        return worker_query()
     try:
         posts, snapshots, metrics = (tables[name] for name in ("posts", "metric_snapshots", "instagram_reel_metrics"))
     except KeyError:
@@ -131,7 +161,8 @@ def default_query(tables):
 
 
 def observations(client, query_file: Path | None = None):
-    query = query_file.read_text(encoding="utf-8").strip().removesuffix(";") if query_file else default_query(schema(client))
+    query = query_file.read_text(encoding="utf-8") if query_file else default_query(schema(client))
+    query = query.strip().removesuffix(";")
     if ";" in query or not re.match(r"(?is)^(SELECT|WITH)\b", query):
         raise ValueError("--d1-query には対象アカウントのInstagramリールを返す単一SELECTを指定してください")
     offset, size = 0, 500

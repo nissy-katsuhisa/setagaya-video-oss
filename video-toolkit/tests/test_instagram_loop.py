@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from instagram_d1 import D1
+from instagram_d1 import D1, observations
 from instagram_ledger import baseline, bind, evaluate, ledger, sync
 from instagram_loop import parser, run, state_report
 from instagram_planning import instructions, register
@@ -105,6 +105,52 @@ class ImprovementLoop(unittest.TestCase):
         checks = cohorts["hook_skip_rate", "instagram_graph"][0]["checkpoints"]
         self.assertEqual(checks["24"]["value"], 0)
         self.assertEqual(checks["72"]["value"], 11)
+
+    def test_worker_schema_uses_graph_identity_and_matching_snapshot_keys(self):
+        with sqlite3.connect(":memory:") as d1:
+            d1.row_factory = sqlite3.Row
+            d1.executescript("""
+                CREATE TABLE accounts (id TEXT, username TEXT);
+                CREATE TABLE posts (id INTEGER, account_id TEXT, platform_post_id TEXT,
+                                    published_at TEXT, permalink TEXT, caption TEXT);
+                CREATE TABLE instagram_media (media_id TEXT, post_id INTEGER);
+                CREATE TABLE instagram_content (account_id TEXT, media_id TEXT, product_type TEXT,
+                                                published_at TEXT, permalink TEXT, caption TEXT);
+                CREATE TABLE metric_snapshots (post_id INTEGER, observed_at TEXT, source TEXT, reach INTEGER);
+                CREATE TABLE instagram_reel_metrics (post_id INTEGER, observed_at TEXT, source TEXT, reels_skip_rate REAL);
+                INSERT INTO accounts VALUES ('target', 'marumie_suginamikugikai'), ('other', 'another_account');
+                """)
+            published = NOW - 7 * DAY
+            d1.execute("INSERT INTO posts VALUES (1,'target','previous-id',?,NULL,NULL)",
+                       ((published + HOUR).isoformat(),))
+            d1.execute("INSERT INTO instagram_media VALUES (?, 1)", (MEDIA,))
+            d1.executemany("INSERT INTO instagram_content VALUES (?,?,?,?,NULL,NULL)", [
+                ("target", MEDIA, "REELS", published.isoformat()),
+                ("target", "unmeasured", "REELS", published.isoformat()),
+                ("target", "feed", "FEED", published.isoformat()),
+                ("other", "other-reel", "REELS", published.isoformat()),
+            ])
+            for hour in (24, 72):
+                observed = (published + hour * HOUR).isoformat()
+                d1.execute("INSERT INTO metric_snapshots VALUES (1,?,'meta_graph',100)", (observed,))
+                d1.execute("INSERT INTO metric_snapshots VALUES (1,?,'alternate',200)", (observed,))
+                d1.execute("INSERT INTO instagram_reel_metrics VALUES (1,?,'meta_graph',20)", (observed,))
+
+            class Client:
+                def query(self, sql):
+                    return [dict(row) for row in d1.execute(sql)]
+
+            received = list(observations(Client()))
+            self.assertEqual({row["media_id"] for row in received}, {MEDIA, "unmeasured"})
+            self.assertEqual(sync(self.db, received), {"posts": 2, "snapshots": 4})
+            summary, cohorts = baseline(self.db, NOW)
+            self.assertEqual(summary["hook_skip_rate"]["by_source"]["meta_graph"]["both"], 1)
+            self.assertEqual(summary["hook_skip_rate"]["by_source"]["alternate"]["both"], 0)
+            self.assertEqual(summary["reach"]["by_source"]["alternate"]["both"], 1)
+            self.assertEqual(summary["suginami_reach"]["both"], 0)
+            measurement = cohorts["hook_skip_rate", "meta_graph"][0]
+            self.assertEqual(measurement["media_id"], MEDIA)
+            self.assertEqual(measurement["checkpoints"]["24"]["value"], 20)
 
     def test_reference_and_same_change_are_in_both_plans(self):
         path = self.references / "saved" / "analysis.json"
