@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from instagram_cloud import Conflict, LEDGER, local_receipts, normalized_receipt, restore, save
+from instagram_discord import approved_attachment
 from instagram_ledger import ledger, sync
 from instagram_planning import register
 from instagram_production import write_json
@@ -128,17 +129,25 @@ class CloudPipeline(unittest.TestCase):
             plan = self.local / "publishing" / "experiments" / plan_id / "video-plan.json"
             write_json(plan, {"title": "審査済みの題名", "scenes": [
                 {"kind": "explanation", "narration_text": "議会で説明された内容です。"}]})
+            video = plan.parent / "final.mp4"
+            video.write_bytes(b"approved video")
             db.execute("UPDATE plans SET status='ready', review_json='{}', artifact_json=? WHERE id=?",
-                       (json.dumps({"plan_sha256": sha256(plan)}), plan_id))
+                       (json.dumps({"plan_sha256": sha256(plan), "video": video.name,
+                                    "video_sha256": sha256(video)}), plan_id))
         result = save(self.local, self.store, initialize=True)
         [notice] = self.store.manifest["discord_ready"]
         self.assertEqual(notice["plan_id"], plan_id)
         self.assertEqual(notice["summary"], "議会で説明された内容です。")
         self.assertEqual(result["discord"]["queued"], 1)
+        attachment = approved_attachment(self.store, self.store.manifest, plan_id, self.second)
+        self.assertEqual(attachment.read_bytes(), b"approved video")
         write_json(plan, {"title": "未審査の変更", "scenes": [
             {"kind": "explanation", "narration_text": "審査後に変更された文章です。"}]})
+        video.write_bytes(b"unapproved replacement")
         save(self.local, self.store)
         self.assertEqual(self.store.manifest["discord_ready"][0]["summary"], "")
+        with self.assertRaisesRegex(ValueError, "審査済みMP4"):
+            approved_attachment(self.store, self.store.manifest, plan_id, self.second)
 
     def test_editorial_packet_points_to_recording_after_cloud_restore(self):
         database, _, sources, topics = locations(self.local)

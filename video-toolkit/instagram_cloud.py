@@ -173,7 +173,7 @@ def marker(root):
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
 
 
-def discord_ready(db, root):
+def discord_ready(db, root, indexed):
     names = {"hook_caption_scale": "冒頭字幕サイズ", "hook_caption_color": "冒頭字幕の色",
              "body_caption_scale": "本文字幕サイズ"}
     colors = {"white": "白", "yellow": "黄"}
@@ -195,9 +195,13 @@ def discord_ready(db, root):
             title = approved.get("title", "").strip() or title
         change = json.loads(row["change_json"])
         before, after = (colors.get(change[value], change[value]) for value in ("from", "to"))
-        notifications.append({"plan_id": row["id"], "title": title, "summary": summary[:1000],
-                              "planned_date": row["planned_date"], "sources": json.loads(row["sources_json"]),
-                              "change": f"{names[change['variable']]} {before} → {after}"})
+        notice = {"plan_id": row["id"], "title": title, "summary": summary[:1000],
+                  "planned_date": row["planned_date"], "sources": json.loads(row["sources_json"]),
+                  "change": f"{names[change['variable']]} {before} → {after}"}
+        video = indexed.get(f"publishing/experiments/{row['id']}/final.mp4")
+        if video and artifact.get("video") == "final.mp4" and artifact.get("video_sha256") == video["sha256"]:
+            notice["video_sha256"] = video["sha256"]
+        notifications.append(notice)
     return notifications
 
 
@@ -220,7 +224,7 @@ def save(root, store, *, initialize=False):
         with sqlite3.connect(snapshot) as db:
             db.row_factory = sqlite3.Row
             hypotheses = cards(db)
-            ready = discord_ready(db, root)
+            ready = discord_ready(db, root, indexed)
         manifest = {"version": 1, "files": indexed, "hypotheses": hypotheses}
         if ready:
             manifest["discord_ready"] = ready

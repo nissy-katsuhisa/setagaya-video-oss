@@ -135,7 +135,9 @@ python video-toolkit/instagram_cloud.py --secret-stdin publication 計画ID --pe
 
 Discord の「Nissy(携帯)のサーバー → その他 → システム」に、独立審査済みの動画を保存したときだけ通知する。内容は題名、審査済みプランの説明、公式資料、変更点、計画ID。フォーラム本体の「チャンネル編集 → 連携サービス → ウェブフック」で専用Webhookを用意し、コピーしたURLを所有者向けの [Discord通知設定](https://suginami-reels-insights.nissy-fortst.chatgpt.site/internal/discord) に貼る。秘密は暗号化して非公開R2に保存する。Codex Cloudから `python video-toolkit/instagram_cloud.py --secret-stdin discord --verify-only` を実行すると、Discordを照会して「その他」フォーラムのWebhookと確認する。設定と接続確認ではDiscordへの投稿は発生しない。
 
-定期タスクが共有状態を保存してから、Codex Cloudが指定の既存スレッドに返信する。CloudとSites間では一時鍵でWebhookを暗号化して受け渡し、Cloudがメモリで開く。送信済みの計画IDは再送を防ぐ。同じ保存を再実行すると未送信分を確認する。Discordの応答が不明な場合は `delivery_uncertain` とし、投稿された可能性があるため自動再送を止める。
+定期タスクが共有状態を保存してから、Codex Cloudが指定の既存スレッドに返信する。審査済みファイルのSHA-256を照合し、そのMP4をメッセージに添付する。20 MiBを超える場合はDiscord視聴用のH.264版を作り、元のMP4は非公開R2に保持する。アップロードがHTTP 413で拒否された場合は、9.5 MB以下の視聴用コピーで一度だけ再試行する。MP4を確認できない場合は `video_pending` として扱い、次回の保存で未送信分を確認する。
+
+CloudとSites間では一時鍵でWebhookを暗号化して受け渡し、Cloudがメモリで開く。送信済みの計画IDは再送を防ぐ。Discordの応答が不明な場合は `delivery_uncertain` とし、投稿された可能性があるため自動再送を止める。
 
 ## 定期実行の確認
 
