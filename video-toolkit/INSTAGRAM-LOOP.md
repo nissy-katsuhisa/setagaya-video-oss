@@ -133,9 +133,9 @@ python video-toolkit/instagram_cloud.py --secret-stdin publication 計画ID --pe
 
 ## Discord の動画完成通知
 
-Discord の「Nissy(携帯)のサーバー → その他 → システム」に、独立審査済みの動画を保存したときだけ通知する。内容は題名、審査済みプランの説明、公式資料、変更点、計画ID。フォーラム本体の「チャンネル編集 → 連携サービス → ウェブフック」で専用Webhookを用意し、コピーしたURLを所有者向けの [Discord通知設定](https://suginami-reels-insights.nissy-fortst.chatgpt.site/internal/discord) に貼る。設定画面はWebhookが「その他」フォーラムに属することを照会し、秘密を暗号化して非公開R2に保存する。設定時にDiscordの投稿は発生しない。
+Discord の「Nissy(携帯)のサーバー → その他 → システム」に、独立審査済みの動画を保存したときだけ通知する。内容は題名、審査済みプランの説明、公式資料、変更点、計画ID。フォーラム本体の「チャンネル編集 → 連携サービス → ウェブフック」で専用Webhookを用意し、コピーしたURLを所有者向けの [Discord通知設定](https://suginami-reels-insights.nissy-fortst.chatgpt.site/internal/discord) に貼る。秘密は暗号化して非公開R2に保存する。Codex Cloudから `python video-toolkit/instagram_cloud.py --secret-stdin discord --verify-only` を実行すると、Discordを照会して「その他」フォーラムのWebhookと確認する。設定と接続確認ではDiscordへの投稿は発生しない。
 
-定期タスクが共有状態を保存してから、同じSites Workerが指定の既存スレッドに返信する。送信済みの計画IDは再送を防ぐ。同じ保存を再実行すると未送信分を確認する。Discordの応答が不明な場合は `delivery_uncertain` とし、投稿された可能性があるため自動再送を止める。
+定期タスクが共有状態を保存してから、Codex Cloudが指定の既存スレッドに返信する。CloudとSites間では一時鍵でWebhookを暗号化して受け渡し、Cloudがメモリで開く。送信済みの計画IDは再送を防ぐ。同じ保存を再実行すると未送信分を確認する。Discordの応答が不明な場合は `delivery_uncertain` とし、投稿された可能性があるため自動再送を止める。
 
 ## 定期実行の確認
 

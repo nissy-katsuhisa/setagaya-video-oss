@@ -104,8 +104,9 @@ class Storage:
         return json.loads(self.request("/hypotheses.json")[0])
 
     def notify_discord(self):
-        body, _ = self.request("/api/loop/discord/flush", "POST", optional=True)
-        return json.loads(body) if body is not None else {"status": "unavailable"}
+        from instagram_discord import notify_discord
+
+        return notify_discord(self)
 
     def publication(self, receipt):
         path = "/api/loop/publications/" + receipt["plan_id"]
@@ -326,6 +327,8 @@ def main():
     commands = cli.add_subparsers(dest="command", required=True)
     commands.add_parser("restore")
     commands.add_parser("receipts")
+    discord = commands.add_parser("discord", help="Discord公式APIに接続して、審査済み動画の通知を処理")
+    discord.add_argument("--verify-only", action="store_true")
     saved = commands.add_parser("save")
     saved.add_argument("--initialize", action="store_true")
     posted = commands.add_parser("publication")
@@ -343,6 +346,10 @@ def main():
             result = save(args.local.resolve(), store, initialize=args.initialize)
         elif args.command == "receipts":
             result = local_receipts(args.local.resolve(), store)
+        elif args.command == "discord":
+            from instagram_discord import notify_discord
+
+            result = notify_discord(store, verify_only=args.verify_only)
         else:
             result = store.publication(normalized_receipt(args.plan_id, args.media_id, args.permalink))
         print(json.dumps(result, ensure_ascii=False))
