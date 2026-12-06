@@ -15,9 +15,9 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from instagram_d1 import reel_url
+from instagram_d1 import ACCOUNT, reel_url
 from instagram_sites import cards
-from instagram_production import write_json
+from instagram_production import sha256, write_json
 
 ORIGIN = "https://suginami-reels-insights.nissy-fortst.chatgpt.site"
 ROOTS = ("publishing", "editorial", "collection", "reel-analysis", "assets")
@@ -103,6 +103,10 @@ class Storage:
     def dashboard(self):
         return json.loads(self.request("/hypotheses.json")[0])
 
+    def notify_discord(self):
+        body, _ = self.request("/api/loop/discord/flush", "POST", optional=True)
+        return json.loads(body) if body is not None else {"status": "unavailable"}
+
     def publication(self, receipt):
         path = "/api/loop/publications/" + receipt["plan_id"]
         body = json.dumps(receipt).encode()
@@ -168,6 +172,34 @@ def marker(root):
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
 
 
+def discord_ready(db, root):
+    names = {"hook_caption_scale": "冒頭字幕サイズ", "hook_caption_color": "冒頭字幕の色",
+             "body_caption_scale": "本文字幕サイズ"}
+    colors = {"white": "白", "yellow": "黄"}
+    query = """SELECT p.id, p.title, p.planned_date, p.sources_json, p.artifact_json, e.change_json
+               FROM plans p JOIN experiments e ON e.id=p.experiment_id
+               WHERE p.status='ready' AND p.review_json IS NOT NULL AND e.account_username=?
+               ORDER BY p.planned_date,p.slot"""
+    notifications = []
+    for row in db.execute(query, (ACCOUNT,)):
+        if not PLAN.fullmatch(row["id"]):
+            continue
+        artifact = json.loads(row["artifact_json"]) if row["artifact_json"] else {}
+        plan = root / "publishing" / "experiments" / row["id"] / "video-plan.json"
+        title, summary = row["title"], ""
+        if plan.is_file() and sha256(plan) == artifact.get("plan_sha256"):
+            approved = json.loads(plan.read_text(encoding="utf-8"))
+            summary = " ".join(scene["narration_text"].strip() for scene in approved.get("scenes", [])
+                               if scene.get("kind") == "explanation" and scene.get("narration_text"))
+            title = approved.get("title", "").strip() or title
+        change = json.loads(row["change_json"])
+        before, after = (colors.get(change[value], change[value]) for value in ("from", "to"))
+        notifications.append({"plan_id": row["id"], "title": title, "summary": summary[:1000],
+                              "planned_date": row["planned_date"], "sources": json.loads(row["sources_json"]),
+                              "change": f"{names[change['variable']]} {before} → {after}"})
+    return notifications
+
+
 def save(root, store, *, initialize=False):
     with locked(root), tempfile.TemporaryDirectory() as tmp:
         local = marker(root)
@@ -187,7 +219,10 @@ def save(root, store, *, initialize=False):
         with sqlite3.connect(snapshot) as db:
             db.row_factory = sqlite3.Row
             hypotheses = cards(db)
+            ready = discord_ready(db, root)
         manifest = {"version": 1, "files": indexed, "hypotheses": hypotheses}
+        if ready:
+            manifest["discord_ready"] = ready
         if manifest != remote:
             revision = store.store_state(manifest, revision)
         write_json(root / STAMP, {"revision": revision, "files": indexed})
@@ -197,7 +232,13 @@ def save(root, store, *, initialize=False):
         state, actual = store.state()
         if actual != revision or state != manifest:
             raise Conflict("台帳の保存後に共有状態が更新されました。最新版から再開してください")
-        return {"revision": revision, "files": len(indexed), "cards": len(displayed), "changed": manifest != remote}
+        result = {"revision": revision, "files": len(indexed), "cards": len(displayed), "changed": manifest != remote}
+        if ready:
+            try:
+                result["discord"] = store.notify_discord()
+            except (OSError, ValueError, URLError) as error:
+                result["discord"] = {"status": "pending", "reason": str(error)}
+        return result
 
 
 def materialize(stage, remote, store):

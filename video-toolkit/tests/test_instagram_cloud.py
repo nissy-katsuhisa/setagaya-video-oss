@@ -39,6 +39,9 @@ class MemoryStore:
     def dashboard(self):
         return {"hypotheses": self.manifest["hypotheses"]}
 
+    def notify_discord(self):
+        return {"status":"configured", "queued": len(self.manifest.get("discord_ready", []))}
+
     def receipts(self):
         return iter(self.published)
 
@@ -109,6 +112,33 @@ class CloudPipeline(unittest.TestCase):
         self.assertIn("CC BY 3.0", profile["credit"])
         with self.assertRaises(ValueError):
             narration_settings(self.local, "suginami-2026-12-09", "gemini")
+
+    def test_discord_queues_only_ready_videos_and_reads_the_approved_script(self):
+        from instagram_production import sha256
+
+        topics = self.local / "publishing/suginami-topics.json"
+        write_json(topics, {"topics": [
+            {"topic_id": f"topic-{index}", "title": f"議題{index}",
+             "sources": ["https://suginami.gijiroku.com/voices/g07_Video_Search.asp"]}
+            for index in (1, 2)]})
+        with ledger(self.local / LEDGER) as db:
+            now = datetime(2026, 12, 9, tzinfo=timezone.utc)
+            experiment = register(db, now, topics, self.local / "reel-analysis")["experiment_id"]
+            plan_id = experiment + "-1"
+            plan = self.local / "publishing" / "experiments" / plan_id / "video-plan.json"
+            write_json(plan, {"title": "審査済みの題名", "scenes": [
+                {"kind": "explanation", "narration_text": "議会で説明された内容です。"}]})
+            db.execute("UPDATE plans SET status='ready', review_json='{}', artifact_json=? WHERE id=?",
+                       (json.dumps({"plan_sha256": sha256(plan)}), plan_id))
+        result = save(self.local, self.store, initialize=True)
+        [notice] = self.store.manifest["discord_ready"]
+        self.assertEqual(notice["plan_id"], plan_id)
+        self.assertEqual(notice["summary"], "議会で説明された内容です。")
+        self.assertEqual(result["discord"]["queued"], 1)
+        write_json(plan, {"title": "未審査の変更", "scenes": [
+            {"kind": "explanation", "narration_text": "審査後に変更された文章です。"}]})
+        save(self.local, self.store)
+        self.assertEqual(self.store.manifest["discord_ready"][0]["summary"], "")
 
     def test_editorial_packet_points_to_recording_after_cloud_restore(self):
         database, _, sources, topics = locations(self.local)
