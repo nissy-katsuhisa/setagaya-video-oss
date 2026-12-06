@@ -1,0 +1,195 @@
+"""Choose a hypothesis from account performance and saved observations."""
+from datetime import date as calendar_date, timedelta
+import json
+from pathlib import Path
+from instagram_d1 import ACCOUNT, METRICS, reel_url
+from instagram_ledger import JST, MINIMUM, THRESHOLDS, WINDOWS, baseline, encode, iso, transaction
+
+CHANGES = {
+    "hook_caption_scale": ("100%", "110%", "冒頭字幕を拡大する"),
+    "hook_caption_color": ("white", "yellow", "冒頭字幕を黄色にする"),
+    "body_caption_scale": ("100%", "110%", "本文字幕を拡大する"),
+}
+GOALS = {
+    "hook_skip_rate": "冒頭3秒の離脱率が下がる",
+    "reach": "リーチ数が増える",
+    "suginami_reach": "杉並区への投稿別リーチ数が増える",
+}
+METRIC_CHANGES = {
+    "hook_skip_rate": tuple(CHANGES)[:2],
+    "reach": tuple(CHANGES),
+    "suginami_reach": tuple(CHANGES),
+}
+
+
+class TopicsUnavailable(ValueError):
+    """The production queue needs more checked topics."""
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def references(root: Path):
+    candidates = []
+    for path in sorted(root.glob("*/analysis.json")):
+        report = read_json(path)
+        url = report.get("url") or report.get("reel_url")
+        if not reel_url(url):
+            raise ValueError(f"参考リールのURLを確認してください（{path}）")
+        for item in report.get("observations", []):
+            variable = item.get("variable")
+            if variable not in CHANGES:
+                continue
+            start = item.get("start_s", item.get("seconds"))
+            end = item.get("end_s", start)
+            note = item.get("observation")
+            if (type(start) not in (int, float) or type(end) not in (int, float)
+                    or not 0 <= start <= end < float("inf") or not isinstance(note, str) or not note.strip()):
+                raise ValueError(f"参考リールの秒数と観察内容を確認してください（{path}）")
+            if item.get("value", CHANGES[variable][1]) != CHANGES[variable][1]:
+                continue
+            candidates.append({"url": url, "start_s": start, "end_s": end,
+                               "observation": note, "variable": variable})
+    return candidates
+
+
+def select_metric(summary, cohorts):
+    available = []
+    for metric in METRICS:
+        for source, group in summary[metric]["by_source"].items():
+            posts = cohorts[metric, source]
+            values = [post["checkpoints"]["24"]["value"] for post in posts]
+            if not values:
+                continue
+            avg = sum(values) / len(values)
+            gap = avg - min(values) if metric == "hook_skip_rate" else max(values) - avg
+            # Compare each KPI against its own threshold, in its original unit.
+            scale = THRESHOLDS[metric] if metric == "hook_skip_rate" else avg * THRESHOLDS[metric]
+            score = gap / scale if scale else 0
+            eligible = group["both"] >= MINIMUM
+            available.append((eligible, score if eligible else 0, group["both"], metric, source, avg))
+    if not available:
+        source = max(summary["hook_skip_rate"]["by_source"],
+                     key=lambda key: summary["hook_skip_rate"]["by_source"][key]["24h"], default=None)
+        return "hook_skip_rate", source, {"reason": "両窓の実測不足。冒頭離脱率を暫定の主指標とする"}
+    _, score, count, metric, source, avg = max(
+        available, key=lambda row: (*row[:3], -METRICS.index(row[3])))
+    return metric, source, {"history_mean_24h": avg, "paired_posts": count, "gap_in_threshold_units": score,
+                            "reason": "同じ公開後経過時間の自アカウント実績から選択"}
+
+
+def previous_feedback(db, now):
+    row = db.execute("""
+        SELECT e.id, e.metric, e.change_json, k.result_json FROM knowledge k JOIN experiments e ON e.id=k.experiment_id
+        WHERE e.account_username=? AND e.created_at>=?
+        AND json_extract(k.result_json, '$.comparisons."24"') IS NOT NULL
+        AND json_extract(k.result_json, '$.verdict') <> 'inconclusive'
+        ORDER BY e.cycle_date DESC LIMIT 1
+        """, (ACCOUNT, iso(now - timedelta(days=60)))).fetchone()
+    if not row:
+        return None
+    result = json.loads(row["result_json"])
+    return {"experiment_id": row["id"], "metric": row["metric"], "change": json.loads(row["change_json"]),
+            "verdict": result["verdict"], "comparison_24h": result["comparisons"]["24"],
+            "uncertainty": result["uncertainty"]}
+
+
+def select_change(db, metric, references_, feedback):
+    latest = db.execute("SELECT change_json FROM experiments WHERE account_username=? ORDER BY cycle_date DESC LIMIT 1",
+                        (ACCOUNT,)).fetchone()
+    last = json.loads(latest[0])["variable"] if latest else None
+    choices = METRIC_CHANGES[metric]
+    if feedback and feedback["metric"] == metric and feedback["verdict"] != "favorable":
+        choices = tuple(key for key in choices if key != feedback["change"]["variable"]) or choices
+    ordered = [key for key in choices if key != last] or choices
+    ordered = tuple(ordered) + tuple(key for key in choices if key not in ordered)
+    for key in ordered:
+        match = next((item for item in references_ if item["variable"] == key), None)
+        if match:
+            return key, match
+    return ordered[0], None
+
+
+def topics_for_cycle(db, topics, cycle):
+    from editorial import official_url
+
+    selected, seen = [], set()
+    used = {row[0] for row in db.execute("""
+        SELECT p.topic_id FROM plans p JOIN experiments e ON e.id=p.experiment_id WHERE e.account_username=?
+        """, (ACCOUNT,))}
+    for topic in topics:
+        key = topic["topic_id"]
+        title = topic["title"].strip()
+        if not isinstance(key, str) or not key.strip() or not title:
+            raise ValueError("議題には安定したtopic_idとタイトルを指定してください")
+        if key in used or key in seen or topic.get("available_on", "") > cycle:
+            continue
+        urls = topic["sources"]
+        if not isinstance(urls, list) or not urls:
+            raise ValueError(f"議題に公式資料のURLを指定してください（{key}）")
+        selected.append({"topic_id": key, "title": title, "sources": [official_url(url, "suginami") for url in urls]})
+        seen.add(key)
+        if len(selected) == 2:
+            return selected
+    raise TopicsUnavailable("公式資料を確認できる未使用の議題を2件用意してください")
+
+
+def register(db, now, topics_file, reference_dir, anchor=None):
+    date = now.astimezone(JST).date()
+    cycle = date.isoformat()
+    with transaction(db):
+        existing = db.execute("SELECT id FROM experiments WHERE account_username=? AND cycle_date=?",
+                              (ACCOUNT, cycle)).fetchone()
+        if existing:
+            return {"status": "already_registered", "experiment_id": existing["id"]}
+        first = db.execute("SELECT MIN(cycle_date) FROM experiments WHERE account_username=?", (ACCOUNT,)).fetchone()[0]
+        if first:
+            stored = calendar_date.fromisoformat(first)
+            if anchor and (stored - anchor).days % 3:
+                raise ValueError("指定した起点が台帳の3日周期と一致しません")
+            anchor = anchor or stored
+        if anchor and ((date - anchor).days < 0 or (date - anchor).days % 3):
+            return {"status": "not_due", "date": cycle}
+        if not topics_file.is_file():
+            raise TopicsUnavailable(f"議題の候補ファイルがありません（{topics_file}）")
+        topics = topics_for_cycle(db, read_json(topics_file)["topics"], cycle)
+        library = references(reference_dir)
+        summary, cohorts = baseline(db, now)
+        metric, source, rationale = select_metric(summary, cohorts)
+        feedback = previous_feedback(db, now)
+        variable, reference = select_change(db, metric, library, feedback)
+        before, after, label = CHANGES[variable]
+        change = {"variable": variable, "from": before, "to": after}
+        experiment = f"suginami-{cycle}"
+        history = cohorts.get((metric, source), [])
+        rationale.update(previous_feedback=feedback, reference_count=len(library),
+                         change_reason="保存済み参考リールの観察" if reference else "既存制作条件から字幕だけを変更")
+        policy = {"baseline_days": 60, "baseline_max": 6, "baseline_min": MINIMUM, "primary_hours": 24,
+                  "windows": WINDOWS, "deadline_basis": "confirmed_instagram_published_at"}
+        hypothesis = f"{label}と、過去の投稿に比べて{GOALS[metric]}と予想する。"
+        db.execute("""
+            INSERT INTO experiments VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (experiment, ACCOUNT, cycle, iso(now), metric, source, THRESHOLDS[metric],
+                  hypothesis, encode(change), encode(reference), encode(rationale), encode(history), encode(policy)))
+        for slot, topic in enumerate(topics, 1):
+            planned = date + timedelta(days=slot - 1)
+            db.execute("""
+                INSERT INTO plans (id, experiment_id, slot, planned_date, topic_id, title, sources_json, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'production')
+                """, (f"{experiment}-{slot}", experiment, slot, planned.isoformat(), topic["topic_id"],
+                      topic["title"], encode(topic["sources"])))
+        return {"status": "registered", "experiment_id": experiment, "hypothesis": hypothesis,
+                "change": change, "reference": reference, "baseline_count": len(history), "rationale": rationale}
+
+
+def instructions(db, experiment):
+    row = db.execute("SELECT * FROM experiments WHERE id=? AND account_username=?", (experiment, ACCOUNT)).fetchone()
+    if row is None:
+        raise ValueError("指定された実験IDがありません")
+    metadata = {"experiment_id": row["id"], "change": json.loads(row["change_json"]),
+                "reference": json.loads(row["reference_json"]), "hypothesis": row["hypothesis"],
+                "metric": row["metric"], "policy": json.loads(row["policy_json"])}
+    return [metadata | {"plan_id": plan["id"], "topic_id": plan["topic_id"], "title": plan["title"],
+                        "planned_date": plan["planned_date"], "sources": json.loads(plan["sources_json"])}
+            for plan in db.execute("SELECT * FROM plans WHERE experiment_id=? ORDER BY slot", (experiment,))]

@@ -1,0 +1,136 @@
+"""Apply the same treatment to each editorial plan and record independent review."""
+from contextlib import contextmanager
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import tempfile
+
+from editorial import official_url
+from instagram_ledger import encode, transaction
+from instagram_planning import CHANGES, read_json
+
+
+def write_json(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent) as folder:
+        draft = Path(folder) / path.name
+        draft.write_text(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        draft.replace(path)
+
+
+@contextmanager
+def plan_lock(folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / ".lock").open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def sha256(path):
+    with path.open("rb") as handle:
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def selected_plan(db, plan_id):
+    from instagram_planning import instructions
+
+    row = db.execute("SELECT experiment_id FROM plans WHERE id=?", (plan_id,)).fetchone()
+    if row is None:
+        raise ValueError("指定された計画IDがありません")
+    return next(item for item in instructions(db, row["experiment_id"]) if item["plan_id"] == plan_id)
+
+
+def apply_treatment(plan, instructions):
+    change = instructions["change"]
+    key = change["variable"]
+    before, after, _ = CHANGES[key]
+    if (change["from"], change["to"]) != (before, after):
+        raise ValueError("計画の字幕変更を確認してください")
+    value = int(after.rstrip("%")) if key.endswith("_scale") else after
+    return plan | {"council_label": "杉並区議会", "caption_style": {key: value},
+                   "instagram_experiment": instructions}
+
+
+def render(db, plan_id, input_path, root, producer, font=None):
+    from make_video import make_video
+
+    instruction = selected_plan(db, plan_id)
+    plan = read_json(input_path)
+    if plan.get("demo") or not plan.get("opening_video"):
+        raise ValueError("杉並区の権利を確認した冒頭映像をopening_videoに指定してください")
+    cuts_path = (input_path.parent / plan["cuts"]).resolve(strict=True)
+    cuts = read_json(cuts_path)
+    if cuts.get("status") != "verified_clips" or {row["role"] for row in cuts["scenes"]} != {"question", "answer"}:
+        raise ValueError("editorial.py finish で公式資料と照合済みの質問・答弁が必要です")
+    if cuts.get("question_id") != instruction["topic_id"]:
+        raise ValueError("制作プランの質問IDが実験で割り当てた議題と一致しません")
+    for clip in cuts["scenes"]:
+        official_url(clip["source_url"], "suginami")
+        if not clip.get("media_sha256") or not clip.get("fact_ids"):
+            raise ValueError("元録画のハッシュと照合した出典IDが必要です")
+
+    folder = root.resolve() / plan_id
+    with plan_lock(folder):
+        status = db.execute("SELECT status FROM plans WHERE id=?", (plan_id,)).fetchone()[0]
+        if status == "ready" or db.execute("SELECT 1 FROM experiment_posts WHERE plan_id=?", (plan_id,)).fetchone():
+            raise ValueError("審査承認済みまたは公開済みの制作物は既存の記録を確認してください")
+        treated = apply_treatment(plan, instruction)
+        for field in ("cuts", "opening_video"):
+            treated[field] = os.path.relpath((input_path.parent / plan[field]).resolve(), folder)
+        for scene in treated["scenes"]:
+            if scene.get("narration"):
+                scene["narration"] = os.path.relpath((input_path.parent / scene["narration"]).resolve(), folder)
+        with tempfile.TemporaryDirectory(dir=folder) as path:
+            stage = Path(path)
+            staged_plan = stage / "video-plan.json"
+            relocatable = json.loads(encode(treated))
+            for field in ("cuts", "opening_video"):
+                relocatable[field] = "../" + treated[field]
+            for scene in relocatable["scenes"]:
+                if scene.get("narration"):
+                    scene["narration"] = "../" + scene["narration"]
+            write_json(staged_plan, relocatable)
+            make_video(staged_plan, stage / "final.mp4", font)
+            staged_video = stage / "final.mp4"
+            applied, video = folder / "video-plan.json", folder / "final.mp4"
+            with transaction(db):
+                if db.execute("SELECT 1 FROM experiment_posts WHERE plan_id=?", (plan_id,)).fetchone():
+                    raise ValueError("制作中に公開済み投稿が紐づけられました")
+                write_json(applied, treated)
+                staged_video.replace(video)
+                artifact = {"plan": applied.name, "video": video.name, "producer": producer,
+                            "plan_sha256": sha256(applied), "video_sha256": sha256(video)}
+                db.execute("UPDATE plans SET status='review', artifact_json=?, review_json=NULL WHERE id=?",
+                           (encode(artifact), plan_id))
+    return artifact
+
+
+def review(db, plan_id, root, report):
+    selected_plan(db, plan_id)
+    folder = root.resolve() / plan_id
+    with plan_lock(folder), transaction(db):
+        row = db.execute("SELECT artifact_json, status, review_json FROM plans WHERE id=?", (plan_id,)).fetchone()
+        if row["status"] == "ready" and json.loads(row["review_json"]) == report:
+            return {"plan_id": plan_id, "status": "ready"}
+        if row["status"] != "review":
+            raise ValueError("レビュー待ちの制作物を指定してください")
+        artifact = json.loads(row["artifact_json"])
+        reviewer = report.get("reviewer", "")
+        if not reviewer.strip() or reviewer.strip() == artifact["producer"]:
+            raise ValueError("制作者と異なるレビュアーを指定してください")
+        for field in ("plan", "video"):
+            digest = sha256(folder / artifact[field])
+            if digest != artifact[f"{field}_sha256"] or digest != report.get(f"{field}_sha256"):
+                raise ValueError("レビュー対象の版と制作物のSHA-256が一致しません")
+        checks = report.get("checks", {})
+        notes = report.get("notes", "")
+        if any(type(checks.get(key)) is not bool for key in ("official_facts", "treatment", "playback")) or not notes.strip():
+            raise ValueError("事実、変更の反映、再生の各確認と、審査所見を記録してください")
+        status = "ready" if all(checks[key] for key in ("official_facts", "treatment", "playback")) else "production"
+        db.execute("UPDATE plans SET status=?, review_json=? WHERE id=?", (status, encode(report), plan_id))
+    return {"plan_id": plan_id, "status": status}

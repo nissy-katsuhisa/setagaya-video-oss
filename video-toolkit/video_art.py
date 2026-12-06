@@ -39,9 +39,11 @@ def fit(draw, text, path, size, width, max_lines=2):
     raise ValueError("画面文字を短くしてください")
 
 
-def panel(draw, bounds, text, path, *, size=30, fill=WHITE, color=INK):
+def panel(draw, bounds, text, path, *, size=30, fill=WHITE, color=INK, exact_size=False):
     x0, y0, x1, y1 = bounds
     display, face = fit(draw, text, path, size, x1 - x0 - 28)
+    if exact_size and face.size != size:
+        raise ValueError("実験で指定した字幕サイズに収まるよう字幕を短くしてください")
     draw.rounded_rectangle(bounds, radius=14, fill=fill)
     draw.multiline_text(((x0+x1)/2, (y0+y1)/2), display, font=face,
                         fill=color, anchor="mm", align="center", spacing=5)
@@ -96,7 +98,7 @@ ICONS = {"road", "person", "tray", "building", "coin", "document"}
 
 def opening(draw, scene, t, path):
     draw.rounded_rectangle((30, 62, 185, 106), radius=10, fill=INK)
-    draw.text((107, 84), "世田谷区議会", font=font(path, 20), fill=WHITE, anchor="mm")
+    draw.text((107, 84), scene.get("council_label", "世田谷区議会"), font=font(path, 20), fill=WHITE, anchor="mm")
     panel(draw, (30, 117, 510, 202), scene["title"], path, size=35)
     if t >= 1.6:
         move = min(1, (t - 1.6) / 1.35)
@@ -130,5 +132,7 @@ def frame(scene, t, duration, path):
     subtitle = next((row["text"] for row in scene["subtitles"] if row["start_s"] <= t < row["end_s"]), None)
     if subtitle:
         y = 222 if scene.get("subtitle_position") == "top" else 848
-        panel(draw, (25, y, 515, y+82), subtitle, path, size=26, fill=INK, color=WHITE)
+        size = scene.get("subtitle_size", 26)
+        color = "#ffe45c" if scene.get("subtitle_color") == "yellow" else WHITE
+        panel(draw, (25, y, 515, y+82), subtitle, path, size=size, fill=INK, color=color, exact_size=size != 26)
     return image

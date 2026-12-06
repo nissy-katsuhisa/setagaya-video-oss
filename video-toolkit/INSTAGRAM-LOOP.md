@@ -1,0 +1,113 @@
+# 杉並区議会リールの改善ループ
+
+対象は Instagram の `@marumie_suginamikugikai`。計測は既存の Cloudflare Worker `setagaya-social-ledger` と15分間隔の Cron に任せる。Codex Cloud は本番 D1 を読み、`local/publishing/social.sqlite3` に同期する。Instagram での公開・編集・予約は既存の投稿フローで行う。
+
+以下はリポジトリのルートで実行する。Python 3.10以上、SQLite 3.35以上が必要。動画制作には [制作キット](README.md) の依存関係、FFmpeg、FFprobe、日本語フォントを用意する。
+
+## 本番 D1 を確認する
+
+Cloudflare ダッシュボードの **My Profile → API Tokens → Create Token** で、既存 D1 の属するアカウントに絞った **Account / D1 / Read** のトークンを作る。既存 Worker の D1 binding と **Storage & databases → D1** で対象の DB を照合する。トークンは Codex の **Settings → Codex Cloud → Environments → 対象環境 → Secrets** に保存し、同じ環境の変数として2つの ID を設定する。画面のラベルが異なる場合は、対象環境の環境変数とシークレットの設定を開く。
+
+| 変数 | 値 |
+| --- | --- |
+| `CLOUDFLARE_API_TOKEN` | 上記の D1 読み取り用シークレット |
+| `CLOUDFLARE_ACCOUNT_ID` | 既存 D1 の Cloudflare アカウント ID |
+| `CLOUDFLARE_D1_DATABASE_ID` | 既存の本番 D1 の DB ID |
+
+```sh
+codex login status
+python video-toolkit/instagram_loop.py d1-schema --d1-api
+python video-toolkit/instagram_loop.py baseline --d1-api
+```
+
+Codex CLI が未ログインなら同じ Cloud で `codex login --device-auth` を開始し、表示された URL をブラウザーで開いて、その場で発行された有効なコードを入力する。D1 REST API の認証には Cloudflare トークンが必要。
+
+既定の読み取りは `posts`、`metric_snapshots`、`instagram_reel_metrics` のスナップショット形式を対象にする。接続後に `d1-schema` で本番の実テーブルを確認する。構成が異なる場合は、以下の列を返す単一の読み取りクエリを `local/publishing/d1-observations.sql` に置き、`--d1-query local/publishing/d1-observations.sql` を `baseline`、`sync`、`cycle` の D1 オプションに追加する。
+
+| 出力列 | 出力内容 |
+| --- | --- |
+| `account_username`、`media_id` | 本番データ上の実アカウント名と Instagram メディア ID。桁落ちを防ぐため ID は SQL の `CAST(... AS TEXT)` で返す |
+| `published_at` | Instagram が返した確認済み公開時刻。タイムゾーン付き ISO 8601。予約時刻やタスク完了時刻からの推定行はクエリで除く |
+| `source`、`observed_at` | 観測元と実観測時刻。取得元を統合したラベルは使わない。未計測の投稿の観測時刻は NULL |
+| `hook_skip_rate` | 冒頭3秒の離脱率。0〜100の百分率。元データが0〜1ならクエリで100倍する |
+| `reach`、`suginami_reach` | 投稿別リーチと、直接測定できた杉並区への投稿別リーチ。地域別のアカウント集計は転用せず、直接値がなければ NULL |
+| `permalink`、`title`、`distribution` | 取得できる場合の投稿URL、題材、自然配信・広告などの区分 |
+
+クエリ側でも Instagram の公開済みリールに絞る。出力のアカウント名はさらにプログラム側で照合される。観測時刻はすべてタイムゾーン付きの ISO 8601 とする。既存の Wrangler 認証と設定で読む場合は次の形式を使う。
+
+```sh
+python video-toolkit/instagram_loop.py baseline \
+  --wrangler-database 既存のbinding名 --wrangler-config /path/to/existing/wrangler.toml
+```
+
+`baseline` は必要に応じて同期し、過去60日の24時間窓、72時間窓、同じ取得元で両方そろう投稿数を KPI と取得元ごとに出力する。仮説の登録は行わない。既存のローカル台帳がある場合はバックアップを確保してから使う。同じテーブルと列を持つ台帳はそのまま開き、追加テーブルを作成する。回収した旧台帳の列が異なる場合は、コピー上で照合・移行を行う。元のファイルに対する自動置換は行わない。
+
+## 議題、参考リール、制作
+
+毎日 JST に `cycle` を実行すると、同期と過去分の評価を先に行う。JST の起点から3日ごとに、当日と翌日用の計画を1本ずつ登録する。初回の実行日が既定の起点。開始日を予約する場合は `--anchor YYYY-MM-DD` を固定する。同じ日の再実行は登録済みの実験を返す。
+
+```sh
+python video-toolkit/instagram_loop.py cycle --d1-api
+python video-toolkit/instagram_loop.py instructions 実験ID
+```
+
+事前に `local/publishing/suginami-topics.json` に、[杉並区議会の会議録](https://suginami.gijiroku.com/voices/voices/g08v_search.asp) と [公式録画](https://suginami.gijiroku.com/voices/g07_Video_Search.asp) で照合した候補を用意する。次回分も含めて、未使用の異なる議題が2件以上必要。候補順に採用する。各 `topic_id` には `editorial.py prepare --ward suginami` が生成した質問 ID を使う。
+
+```json
+{"topics":[{"topic_id":"照合した質問ID","title":"議題名","sources":["該当する公式会議録URL","該当する公式録画URL"]}]}
+```
+
+`local/reel-analysis/*/analysis.json` は制作前に読まれる。既存分析は残し、必要な場合は採用候補の観察を下の形式に正規化する。ライブラリが空、または変更候補が見つからない場合は、既存の制作条件から対応済みの字幕設定を1つ変えて進める。参考リールの再生数は比較の計測値には入らない。
+
+```json
+{
+  "url": "https://www.instagram.com/reel/DgPUwGRBlMg/",
+  "observations": [
+    {"variable":"hook_caption_color","start_s":0.4,"observation":"冒頭0.4秒の黄色い字幕","value":"yellow"}
+  ]
+}
+```
+
+サイズ変更を指定する場合は `hook_caption_scale` または `body_caption_scale` と `"value":"110%"` を使う。開始秒に加えて終了秒を記録する場合は `end_s` を入れる。冒頭のサイズ・色は冒頭の焼き付け字幕に、本文のサイズは冒頭以降の焼き付け字幕に適用される。
+
+1. 杉並の公式資料と録画を照合し、既存制作キットの収集フォーマットでローカルに保存する。既存の自動収集 `collect.py` は世田谷区向け。杉並の収集済み素材を渡し、`editorial.py prepare --ward suginami --data local/collection/… --topic … --verified local/… --out local/editorial/…` と `editorial.py finish --out local/editorial/…` を再利用する。
+2. 各計画の `production.json` に沿って構成と音声を用意する。質問・答弁は照合済みの元録画を使い、出典と区間を残す。制作プランの `opening_video` に権利を確認した杉並の冒頭映像、必要な場合は `music_and_map_credits` にクレジットを指定する。日本語の字幕が指定サイズで収まるよう読み返す。
+3. `python video-toolkit/instagram_loop.py render 計画ID local/editorial/…/video-plan.json --producer 制作セッションID` を2本に実行する。両動画に同じ変更が焼き付けられ、適用済みプランと MP4 メタデータに実験 ID・計画 ID・変更前後が残る。
+4. 別のレビュー担当が、公式資料・構成書・適用済みプラン・完成動画を照合する。答弁の文脈、変更点が実際に出ている場面、音声と字幕、権利・出典、再生を確認する。レビュー結果には `reviewer`、レンダーが返した `plan_sha256` と `video_sha256`、`checks` の `official_facts`・`treatment`・`playback`（各真偽値）、具体的な `notes` を入れる。`python video-toolkit/instagram_loop.py review 計画ID local/…/review.json` が `ready` を返した完成物を既存の投稿フローへ渡す。
+
+既存投稿フローの完了時に、計画 ID と公開済み Instagram メディア ID を対応づける。フローが公開 URL のみ返す場合はその URL を D1 の確認済み URL と照合できる。タイトルでの推定は行わない。
+
+```sh
+python video-toolkit/instagram_loop.py bind 計画ID InstagramメディアID
+python video-toolkit/instagram_loop.py bind 計画ID --permalink https://www.instagram.com/reel/SHORTCODE/
+python video-toolkit/instagram_loop.py evaluate
+```
+
+定期実行では `local/publishing/instagram-publications/` に1計画1ファイルで `{"plan_id":"…","media_id":"…"}` または `{"plan_id":"…","permalink":"https://…"}` を書く。D1 にまだ届いていなければ、次回の `cycle` で再照合する。
+
+## 比較と判定
+
+事前登録時点で、同じ取得元で両方の実測がある直近60日の投稿を新しい順に最大6本固定する。各 KPI の24時間値は公開後24時間以上28時間未満、72時間値は72時間以上76時間未満の最初の非欠測値を使う。判定は24時間、72時間は補足。実験の2本とも同じ取得元の実測が必要。台帳は観測時刻、比較投稿 ID、取得元、差、題材、曜日、公開時間帯、確認できた配信条件、判定と不確実性を保存する。
+
+主指標は両窓がそろう同一取得元の自アカウント実績を優先し、24時間の過去平均と同じ指標の過去最良値との開きを、その指標の判定基準で割って比較する。データが十分でないときは、利用可能な指標を暫定採用し、両窓の候補がなければ冒頭離脱率を使う。初期の改善基準は、冒頭3秒の離脱率が過去平均より3ポイント以上低いこと。リーチ系は過去平均を分母に10%以上の改善を初期値とする。比較対象2本未満、必要な実測なし、またはリーチの過去平均がゼロの場合は保留する。次の仮説には直近の判定と差が渡る。同じ主指標で改善が見えなかった変更は次回の候補から優先的に外す。
+
+## 既存 Sites への反映
+
+[まる見え杉並区議会](https://suginami-reels-insights.nissy-fortst.chatgpt.site) の Site ID は `appgprj_6b13d132a4cc819194f35cbf3676d74b`。既存の Site ソースを Sites コネクタの `get_site` と `create_source_repository_write_credential` で取得し、閲覧設定と現在のブランチを確認する。
+
+```sh
+python video-toolkit/instagram_loop.py export-sites /path/to/existing/site-checkout
+```
+
+`dist/hypotheses.json` に既存グリッドの形式で反映する。既存カードは保持し、同じ実験 ID は更新する。出力には変更前後、動画別の24時間・72時間の値、2本平均と過去平均との差が入る。欠測は Site に「—」で表示される。旧測定やプレビューは既存 Site のソースに残る。
+
+既存 Site は静的配信なので、`changed: true` の場合だけ Site の専用リポジトリへ `dist/hypotheses.json` をコミット・プッシュする。プッシュした同じコミットから `.openai/hosting.json` と `dist/` のアーカイブを作り、現行の閲覧範囲に沿って Sites のバージョン保存・公開ツールを使う。所有者のみなら `save_version_and_deploy_private` を使用し、一般公開・共有範囲を変更する操作は行わない。デプロイが成功し、公開されたグリッドが対象版を参照するところまで確認する。Git アクセストークンは実行時だけに使う。公開 GitHub の作業リポジトリに Site のデータやプレビューをコピーしない。
+
+## 定期実行を有効にする前の確認
+
+- Cloud の同じ永続作業領域を次回実行にも割り当てる。リポジトリのチェックアウトだけでなく `local/publishing/`、`local/reel-analysis/`、収集済み原録画・制作入力・フォントを引き継ぐ。SQLite は書き込み可能な共有領域に1つ置く。Cloud の別インスタンスでディスクが初期化される構成の場合は、永続ストレージからの復元と書き戻しを先に準備し、同じ台帳に並行して別々のコピーを書かない。
+- `python video-toolkit/instagram_loop.py state --include local/publishing/d1-observations.sql` を実行する。独自 SQL を使わない場合は `--include` を省く。次の独立した Cloud 実行で照合し、台帳・参考分析・制作ファイル・設定が同じことを確認する。シークレットは設定有無だけが表示されるので、実際の読み取りは `baseline --d1-api` の成功で確認する。
+- 次の Cloud 実行で Sites 専用リポジトリの読み取り・書き込み権限が引き継がれることも確認する。その後、JST で毎日 `cycle` を実行する Codex タスクを登録する。毎日評価し、3日ごとの `registered` または `already_registered` で当日分の指示を開き、未完了計画の制作と独立審査を進める。計測は既存15分 Cron を使うため、Codex は過去の観測から指定窓を拾える。同期・評価後に Site の差分を反映し、実行結果に同期件数、未リンクの投稿、判定保留の理由、Site の反映状態を残す。
+- D1 のスキーマと認証、次回 Cloud の永続化、Sites の書き込み経路が未確認の場合は、定期実行を有効にする前に実行結果を確認する。
+
+回帰テストは `video-toolkit` 内で `python -m unittest discover -s tests -v` を実行する。テストの台帳と計測値は一時領域に作成する。

@@ -96,6 +96,12 @@ def load_plan(path, output):
     if len(clips) != len(cuts["scenes"]):
         raise ValueError("cuts.json の区間IDが重複しています")
     scenes = plan["scenes"]
+    opening = resolve(path.parent, plan["opening_video"]) if plan.get("opening_video") else OPENING
+    style = plan.get("caption_style", {})
+    supported = {"hook_caption_scale": (100, 110), "body_caption_scale": (100, 110),
+                 "hook_caption_color": ("white", "yellow")}
+    if any(key not in supported or value not in supported[key] for key, value in style.items()):
+        raise ValueError("caption_style の設定を確認してください")
     kinds = [scene["kind"] for scene in scenes]
     if (kinds[:2] != ["hook", "question"] or kinds[-1] != "answer"
             or "explanation" not in kinds
@@ -129,6 +135,8 @@ def load_plan(path, output):
             scene["frames"] = max(5 * FPS, frames) if kind == "hook" else frames
             if kind == "hook":
                 scene["title"] = scene.get("title") or plan["title"]
+                scene["opening_video"] = opening
+                scene["council_label"] = plan.get("council_label", "世田谷区議会")
                 if scene.get("motif", "building") not in ICONS:
                     raise ValueError("冒頭の motif を確認してください")
             else:
@@ -136,18 +144,27 @@ def load_plan(path, output):
                     raise ValueError("解説にはタイトルと1〜3個の diagram 項目を指定してください")
                 if any(node["icon"] not in ICONS or not node["label"].strip() for node in scene["diagram"]):
                     raise ValueError("図解のラベルと icon を確認してください")
-        if source == output or output == OPENING:
+        if source == output or output == opening or output == OPENING:
             raise ValueError("出力には別のファイル名を指定してください")
         if scene["frames"] < 2:
             raise ValueError("場面が短すぎます")
         check_subtitles(scene, scene["frames"] / FPS)
+        scale_key = "hook_caption_scale" if kind == "hook" else "body_caption_scale"
+        scene["subtitle_size"] = round(26 * style.get(scale_key, 100) / 100)
+        if kind == "hook":
+            scene["subtitle_color"] = style.get("hook_caption_color", "white")
+    if any(key.startswith("hook_caption_") for key in style) and not any(
+            row["start_s"] < 3 for row in scenes[0]["subtitles"]):
+        raise ValueError("冒頭3秒以内に冒頭字幕を指定してください")
+    if "body_caption_scale" in style and not any(scene["subtitles"] for scene in scenes[1:]):
+        raise ValueError("本文字幕の変更には本文中の字幕が必要です")
     return plan
 
 
 def encode_scene(scene, index, folder, font):
     kind, count = scene["kind"], scene["frames"]
     duration = count / FPS
-    background = OPENING if kind == "hook" else None
+    background = scene["opening_video"] if kind == "hook" else None
     if kind in {"question", "answer"}:
         clip_file = folder / f"cut-{index}.json"
         clip_file.write_text(json.dumps({"scenes": [scene["clip"]]}), encoding="utf-8")
@@ -157,17 +174,18 @@ def encode_scene(scene, index, folder, font):
     else:
         audio_input = scene["audio_path"]
     args = FFMPEG + ["-i", str(audio_input)]
-    if background == OPENING:
+    if kind == "hook":
         args += ["-i", str(background)]
-    art_index = 2 if background == OPENING else 1
+    art_index = 2 if kind == "hook" else 1
     args += ["-f", "rawvideo", "-pixel_format", "rgba", "-video_size", f"{SIZE[0]}x{SIZE[1]}",
              "-framerate", str(FPS), "-i", "pipe:0", "-filter_complex_threads", "2"]
 
     layers = f"[{art_index}:v]scale=1080:1920:flags=lanczos,setsar=1"
     if background:
-        index_bg = 1 if background == OPENING else 0
+        index_bg = 1 if kind == "hook" else 0
+        sizing = "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1," if kind == "hook" else ""
         graph = (
-            f"[{index_bg}:v]fps=30,tpad=stop_mode=clone:stop_duration={duration:.6f}[background];"
+            f"[{index_bg}:v]{sizing}fps=30,tpad=stop_mode=clone:stop_duration={duration:.6f}[background];"
             f"{layers}[art];[background][art]overlay=shortest=1"
         )
     else:
@@ -192,7 +210,7 @@ def encode_scene(scene, index, folder, font):
     return target
 
 
-def join(pieces, scenes, target):
+def join(pieces, scenes, target, *, comment=None):
     args, graph = FFMPEG.copy(), []
     for i, (piece, scene) in enumerate(zip(pieces, scenes)):
         args.extend(("-i", str(piece)))
@@ -206,7 +224,7 @@ def join(pieces, scenes, target):
         *args, "-filter_complex_threads", "2", "-filter_complex", ";".join(graph),
         "-map", "[v]", "-map", "[a]", *AV_CODEC, "-r", str(FPS), "-fps_mode", "cfr",
         "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
-        "-metadata", "comment=Map data © OpenStreetMap contributors, https://www.openstreetmap.org/copyright",
+        "-metadata", "comment=" + (comment or "Map data © OpenStreetMap contributors, https://www.openstreetmap.org/copyright"),
         str(target),
     ], check=True)
 
@@ -223,7 +241,14 @@ def make_video(plan_file, output, font_path=None):
         folder = Path(name)
         pieces = [encode_scene(scene, i, folder, font) for i, scene in enumerate(scenes)]
         target = folder / "video.mp4"
-        join(pieces, scenes, target)
+        treatment = plan.get("instagram_experiment")
+        comment = None
+        if treatment:
+            comment = json.dumps({key: treatment[key] for key in ("experiment_id", "plan_id", "change")},
+                                 ensure_ascii=False, separators=(",", ":"))
+            if plan.get("music_and_map_credits"):
+                comment += "\n" + plan["music_and_map_credits"]
+        join(pieces, scenes, target, comment=comment)
         info = media_info(target)
         video = next(track for track in info["streams"] if track["codec_type"] == "video")
         expected = sum(scene["frames"] for scene in scenes)

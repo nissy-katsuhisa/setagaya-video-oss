@@ -1,0 +1,213 @@
+"""Exercise the Cloud improvement loop with private temporary state and synthetic metrics."""
+from contextlib import ExitStack
+from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from instagram_d1 import D1
+from instagram_ledger import baseline, bind, evaluate, ledger, sync
+from instagram_loop import parser, run, state_report
+from instagram_planning import instructions, register
+from instagram_production import apply_treatment, review, sha256
+from instagram_sites import SITE, export_sites
+
+NOW = datetime(2026, 12, 6, 1, tzinfo=timezone.utc)
+HOUR = timedelta(hours=1)
+DAY = timedelta(days=1)
+MEDIA = "294937371435978810123"
+
+
+def data(media_id, published, hour, skip=40, reach=200, source="instagram_graph"):
+    return {"media_id": media_id, "published_at": published.isoformat(),
+            "observed_at": (published + hour * HOUR).isoformat(),
+            "source": source, "title": f"議題 {media_id}", "hook_skip_rate": skip,
+            "reach": reach, "distribution": "organic"}
+
+
+class ImprovementLoop(unittest.TestCase):
+    def setUp(self):
+        resources = ExitStack()
+        self.addCleanup(resources.close)
+        self.folder = Path(resources.enter_context(tempfile.TemporaryDirectory()))
+        self.db_path = self.folder / "social.sqlite3"
+        self.db = resources.enter_context(ledger(self.db_path))
+        self.topics = self.folder / "topics.json"
+        self.references = self.folder / "reel-analysis"
+        self.topics.write_text(json.dumps({"topics": [
+            {"topic_id": f"topic-{i}", "title": f"議題{i}",
+             "sources": [f"https://suginami.gijiroku.com/voices/example?id={i}"]}
+            for i in range(1, 9)
+        ]}))
+        self.site = self.folder / "site"
+        (self.site / ".openai").mkdir(parents=True)
+        (self.site / "dist").mkdir()
+        (self.site / ".openai" / "hosting.json").write_text(
+            json.dumps({"project_id": SITE, "static": {"directory": "dist"}}))
+
+    def register(self, when=NOW):
+        return register(self.db, when, self.topics, self.references)
+
+    def count(self, table):
+        return self.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+
+    def test_d1_query_scope_read_only_and_repeated_sync(self):
+        with sqlite3.connect(":memory:") as d1:
+            d1.row_factory = sqlite3.Row
+            d1.executescript("""
+                CREATE TABLE posts (id INTEGER, platform TEXT, username TEXT, media_id TEXT,
+                                    published_at TEXT, published_at_source TEXT, media_product_type TEXT);
+                CREATE TABLE metric_snapshots (id INTEGER, post_id INTEGER, source TEXT, observed_at TEXT);
+                CREATE TABLE instagram_reel_metrics (snapshot_id INTEGER, hook_skip_rate REAL, reach INTEGER);
+                """)
+            for i, (account, stamp_source, kind) in enumerate([
+                ("marumie_suginamikugikai", "instagram_graph_api", "REELS"),
+                ("someone_else", "instagram_graph_api", "REELS"),
+                ("marumie_suginamikugikai", "automation_completed_at", "REELS"),
+                ("marumie_suginamikugikai", "instagram_graph_api", "FEED"),
+            ]):
+                published = NOW - 7 * DAY
+                d1.execute("INSERT INTO posts VALUES (?, 'instagram', ?, ?, ?, ?, ?)",
+                           (i, account, MEDIA + str(i), published.isoformat(), stamp_source, kind))
+                d1.execute("INSERT INTO metric_snapshots VALUES (?, ?, ?, ?)",
+                           (i, i, "graph", (published + 24 * HOUR).isoformat()))
+                d1.execute("INSERT INTO instagram_reel_metrics VALUES (?, 0, 70)", (i,))
+            class Client:
+                def query(self, sql):
+                    return [dict(row) for row in d1.execute(sql)]
+
+            with patch("instagram_loop.D1", return_value=Client()):
+                args = parser().parse_args(["baseline", "--d1-api"])
+                first = run(self.db, args, NOW)
+                self.assertEqual(first, run(self.db, args, NOW))
+            self.assertEqual(first["sync"], {"posts": 1, "snapshots": 1})
+            self.assertEqual(self.count("metric_snapshots"), 1)
+            self.assertEqual(self.count("instagram_reel_metrics"), 1)
+            self.assertEqual(self.count("experiments"), 0)
+            self.assertEqual(self.db.execute("SELECT platform_post_id FROM posts").fetchone()[0], MEDIA + "0")
+            self.assertEqual(first["metrics"]["hook_skip_rate"]["24h"], 1)
+            self.assertEqual(first["metrics"]["suginami_reach"]["24h"], 0)
+
+    def test_first_valid_sample_windows_and_same_source(self):
+        published = NOW - 10 * DAY
+        rows = [data("valid", published, hour, skip) for hour, skip in
+                [(23.99, 99), (24, None), (24.25, 0), (27, 7), (28, 98), (72, 11), (75, 22), (76, 99)]]
+        rows += [data("cross-source", published, 24), data("cross-source", published, 72, source="other")]
+        rows += [data("one-late", published, 28), data("one-late", published, 76)]
+        rows += [data("too-old", NOW - 60 * DAY - timedelta(microseconds=1), hour) for hour in (24, 72)]
+        sync(self.db, rows)
+        summary, cohorts = baseline(self.db, NOW)
+        self.assertEqual(summary["hook_skip_rate"]["both"], 1)
+        self.assertEqual(summary["suginami_reach"]["both"], 0)
+        checks = cohorts["hook_skip_rate", "instagram_graph"][0]["checkpoints"]
+        self.assertEqual(checks["24"]["value"], 0)
+        self.assertEqual(checks["72"]["value"], 11)
+
+    def test_reference_and_same_change_are_in_both_plans(self):
+        path = self.references / "saved" / "analysis.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"url": "https://www.instagram.com/reel/DgPUwGRBlMg/",
+                                    "views": 9000,
+                                    "observations": [{"variable": "hook_caption_color", "start_s": .4,
+                                                      "observation": "黄色い字幕"}]}, ensure_ascii=False))
+        created = self.register()
+        self.assertEqual(created["change"]["variable"], "hook_caption_color")
+        self.assertEqual(created["reference"]["start_s"], .4)
+        self.assertNotIn("views", created["reference"])
+        plans = instructions(self.db, created["experiment_id"])
+        self.assertEqual([p["planned_date"] for p in plans], ["2026-12-06", "2026-12-07"])
+        self.assertNotEqual(plans[0]["topic_id"], plans[1]["topic_id"])
+        for plan in plans:
+            prepared = apply_treatment({"caption_style": {"body_caption_scale": 100}}, plan)
+            self.assertEqual(prepared["caption_style"], {"hook_caption_color": "yellow"})
+            self.assertEqual(prepared["instagram_experiment"]["reference"], created["reference"])
+        self.assertEqual(self.register()["status"], "already_registered")
+        self.assertEqual(self.register(NOW + DAY)["status"], "not_due")
+        self.assertEqual(self.count("plans"), 2)
+
+    def test_missing_stays_inconclusive_and_following_cycle_runs(self):
+        sync(self.db, [data("only-history", NOW - 7 * DAY, hour) for hour in (24, 72)])
+        experiment = self.register()
+        publish = NOW + HOUR
+        first, second = instructions(self.db, experiment["experiment_id"])
+        sync(self.db, [data("first", publish, 24, 10)])
+        bind(self.db, first["plan_id"], "first", NOW + 2 * DAY)
+        bind(self.db, first["plan_id"], "first", NOW + 2 * DAY)
+        with self.assertRaises(ValueError):
+            bind(self.db, second["plan_id"], "first", NOW + 2 * DAY)
+        [result] = evaluate(self.db, NOW + 3 * DAY)
+        self.assertEqual(result["verdict"], "inconclusive")
+        self.assertEqual(result["posts"][0]["checkpoints"]["24"]["value"], 10)
+        self.assertEqual(result["posts"][1]["checkpoints"], {})
+        self.assertEqual(self.register(NOW + 3 * DAY)["status"], "registered")
+        self.assertEqual(self.count("plans"), 4)
+        self.assertEqual(self.count("experiment_posts"), 1)
+
+    def test_evidence_is_frozen_and_evaluation_informs_next_hypothesis(self):
+        published = NOW - 8 * DAY
+        sync(self.db, [data(f"history-{i}", published + i * HOUR, hour) for i in range(8) for hour in (24, 72)])
+        first = self.register()
+        self.assertEqual(first["baseline_count"], 6)
+        self.assertEqual(first["change"]["variable"], "hook_caption_scale")
+        sync(self.db, [data("newly-imported-history", NOW - 5 * DAY, hour, 99) for hour in (24, 72)])
+        planned = instructions(self.db, first["experiment_id"])
+        for i, plan in enumerate(planned):
+            pub = NOW + (i + 1) * HOUR
+            sync(self.db, [data(f"trial-{i}", pub, hour, 48 + 2 * i) for hour in (24, 72)])
+            bind(self.db, plan["plan_id"], f"trial-{i}", NOW + DAY)
+        [record] = evaluate(self.db, NOW + 74 * HOUR)
+        self.assertEqual(record["comparisons"]["24"]["difference"], 9)
+        self.assertEqual(record["comparisons"]["72"]["difference"], 9)
+        self.assertEqual(record["verdict"], "unfavorable")
+        self.assertEqual(record["posts"][0]["published_at"], (NOW + HOUR).isoformat(timespec="microseconds"))
+        self.assertNotIn("newly-imported-history", [post["media_id"] for post in record["baseline"]])
+        self.assertIn("observed_at", record["baseline"][0]["checkpoints"]["24"])
+        dest = self.site / "dist" / "hypotheses.json"
+        dest.write_text('{"hypotheses":[{"date":"2026-12-01","status":"legacy"}]}')
+        self.assertTrue(export_sites(self.db, self.site)["changed"])
+        self.assertFalse(export_sites(self.db, self.site)["changed"])
+        cards = json.loads(dest.read_text())["hypotheses"]
+        self.assertEqual(cards[0]["result"]["comparisons"]["24"]["difference"], 9)
+        self.assertEqual(cards[0]["posts"][0]["checkpoints"]["72"], 48)
+        self.assertEqual(cards[1]["status"], "legacy")
+        following = self.register(NOW + 3 * DAY)
+        self.assertEqual(following["rationale"]["previous_feedback"]["experiment_id"], first["experiment_id"])
+        self.assertEqual(following["rationale"]["previous_feedback"]["verdict"], "unfavorable")
+        self.assertNotEqual(following["change"]["variable"], first["change"]["variable"])
+
+    def test_independent_review_is_bound_to_both_artifacts(self):
+        experiment = self.register()
+        plan = instructions(self.db, experiment["experiment_id"])[0]
+        plan_id = plan["plan_id"]
+        folder = self.folder / plan_id
+        folder.mkdir()
+        (folder / "video-plan.json").write_text("{}")
+        (folder / "final.mp4").write_bytes(b"rendered")
+        artifact = {"plan": "video-plan.json", "video": "final.mp4", "producer": "producer",
+                    "plan_sha256": sha256(folder / "video-plan.json"), "video_sha256": sha256(folder / "final.mp4")}
+        self.db.execute("UPDATE plans SET status='review', artifact_json=? WHERE id=?",
+                        (json.dumps(artifact), plan_id))
+        report = artifact | {"reviewer": "producer", "notes": "再生して照合",
+                             "checks": dict.fromkeys(("official_facts", "treatment", "playback"), True)}
+        with self.assertRaises(ValueError):
+            review(self.db, plan_id, self.folder, report)
+        report["reviewer"] = "independent-reviewer"
+        with self.assertRaises(ValueError):
+            review(self.db, plan_id, self.folder, report | {"video_sha256": "incorrect"})
+        self.assertEqual(review(self.db, plan_id, self.folder, report)["status"], "ready")
+
+    def test_missing_cloud_secrets_and_state_does_not_create_db(self):
+        args = parser().parse_args(["--db", str(self.folder / "missing.sqlite3"), "state"])
+        with self.assertRaises(ValueError):
+            state_report(args)
+        self.assertFalse(args.db.exists())
+        with patch.dict("os.environ", {}, clear=True):
+            with self.assertRaisesRegex(ValueError, "CLOUDFLARE_API_TOKEN"):
+                D1(parser().parse_args(["baseline", "--d1-api"]))
+
+
+if __name__ == "__main__":
+    unittest.main()
