@@ -100,7 +100,11 @@ class CloudPipeline(unittest.TestCase):
             db.execute("UPDATE plans SET status='ready' WHERE id=?", (plan,))
             self.assertEqual(work_orders(db, folder)["ready"][0]["plan_id"], plan)
         save(self.local, self.store, initialize=True)
-        self.assertEqual(self.store.dashboard()["hypotheses"][0]["posts"][0]["status"], "ready")
+        entry = self.store.dashboard()["hypotheses"][0]["posts"][0]
+        self.assertEqual(entry["status"], "ready")
+        self.assertEqual(entry["planId"], plan)
+        self.assertEqual(entry["date"], "2026-12-09")
+        self.assertIsNone(entry["publishedAt"])
         self.store.published.append(normalized_receipt(plan, media_id="23939498324938"))
         restore(self.second, self.store)
         self.assertEqual(local_receipts(self.second, self.store), {"receipts": 1})
@@ -158,6 +162,10 @@ class CloudPipeline(unittest.TestCase):
                        "title": "実際の投稿文章\n\n#杉並区"}])
             bind(db, plan_id, published_id, datetime(2026, 12, 10, tzinfo=timezone.utc))
         save(self.local, self.store)
+        first, second = self.store.dashboard()["hypotheses"][0]["posts"]
+        self.assertEqual(first["publishedAt"], "2026-12-09T09:00:00.000000+00:00")
+        self.assertEqual(first["status"], "published")
+        self.assertIsNone(second["publishedAt"])
         posted = self.store.manifest["discord_ready"][0]
         self.assertTrue(posted["caption_is_published"])
         self.assertEqual(posted["caption"], "実際の投稿文章\n\n#杉並区")

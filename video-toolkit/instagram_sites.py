@@ -18,12 +18,18 @@ def cards(db):
         evaluated = json.loads(row["result_json"]) if row["result_json"] else None
         evidence = {item["plan_id"]: item for item in evaluated["posts"]} if evaluated else {}
         plans = []
-        for plan in db.execute("SELECT * FROM plans WHERE experiment_id=? ORDER BY slot", (row["id"],)):
+        for plan in db.execute("""
+            SELECT p.*, post.published_at, post.permalink
+            FROM plans p LEFT JOIN experiment_posts x ON x.plan_id=p.id
+            LEFT JOIN posts post ON post.id=x.post_id
+            WHERE p.experiment_id=? ORDER BY p.slot
+            """, (row["id"],)):
             item = evidence.get(plan["id"], {})
             measurements = item.get("checkpoints", {})
-            url = item.get("permalink")
-            plans.append({"title": plan["title"], "date": plan["planned_date"],
-                          "status": "published" if item.get("media_id") else plan["status"],
+            url = plan["permalink"]
+            plans.append({"planId": plan["id"], "title": plan["title"], "date": plan["planned_date"],
+                          "publishedAt": plan["published_at"],
+                          "status": "published" if plan["published_at"] else plan["status"],
                           "url": url if reel_url(url) else None,
                           "checkpoints": {hour: value["value"] for hour, value in measurements.items()},
                           "checkpointSources": dict.fromkeys(measurements, item.get("source"))})

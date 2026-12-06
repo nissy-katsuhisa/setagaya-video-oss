@@ -106,6 +106,20 @@ python video-toolkit/instagram_cloud.py --secret-stdin save
 
 `save` は台帳と検証グリッドの表示データを同じ版に保存する。元からあるカードも引き続き表示される。保存時に既存 Site の `hypotheses.json` から実験データを読み戻す。定期更新で Site の再デプロイを行う必要はない。公開 GitHub に実際の台帳・作業素材・計測値をコミットしない。
 
+### Sites の運用カレンダー
+
+既存の Sites チェックアウトで、`suginami-calendar.mjs` を同じオリジンから JavaScript として配信する。ダッシュボードの概要と投稿別グラフの間にカレンダーのコンテナを置き、`hypotheses.json` の既存読み込みが成功したときに描画する。
+
+```js
+import { mountReelCalendar } from "./suginami-calendar.mjs";
+
+mountReelCalendar(document.getElementById("reel-calendar"), data.hypotheses);
+```
+
+`save` は各検証用投稿に計画 ID `planId` と、台帳に紐づいた Instagram の確定公開日時 `publishedAt` を含める。公開前は `planned_date` の日付だけを表示し、計測枠は確定公開日時から計算する。24時間と72時間の実測判定は既存の `checkpoints` に従う。
+
+定期タスクの起点が確定したら、描画の第3引数に `{ anchor: "YYYY-MM-DD", scheduled: true }` を渡す。実行が未確認のときは `scheduled` を省略する。カレンダーでの表示と実行は独立している。JavaScript の日付と計測窓は `node --test video-toolkit/tests/suginami_calendar.test.mjs` で確認できる。
+
 ## Cloud の制作タスク
 
 制作と審査用に別々の Codex Cloud 実行を使う。同じ台帳を共有するため、制作と審査の実行時刻には余裕を持たせる。
