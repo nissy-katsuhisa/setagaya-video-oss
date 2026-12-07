@@ -3,41 +3,52 @@ import { test } from "node:test";
 
 import { calendarDays } from "../suginami-calendar.mjs";
 
-const planned = { planId: "one", title: "通学路", date: "2026-12-09", status: "production" };
-const published = {
-  planId: "two", title: "公園", date: "2026-12-10", status: "published",
-  publishedAt: "2026-12-10T15:30:00Z", checkpoints: { 24: 0 },
-};
-const cards = [{ date: "2026-12-09", posts: [planned, published] }];
+function daysByDate(cards, options) {
+  return Object.fromEntries(calendarDays(cards, options).map((day) => [day.date, day]));
+}
 
-test("the registered cycle and an unconfirmed release time stay visible", () => {
-  const days = calendarDays(cards, "2026-12-01", { now: Date.parse("2026-12-09T00:00:00Z") });
-  assert.deepEqual(days.get("2026-12-09").map((event) => event.type), ["hypothesis", "production", "publication"]);
-  assert.equal(days.get("2026-12-09")[2].status, "公開予定・時刻未確定");
-  assert.ok(![...days.values()].flat().some((event) => event.type === "measure" && event.title.includes(planned.title)));
+test("30 consecutive dates center today in Japan, even when UTC is a day behind", () => {
+  const days = calendarDays([], { now: Date.parse("2026-12-07T15:01:00Z") });
+  assert.equal(days.length, 30);
+  assert.equal(days[0].date, "2026-11-24");
+  assert.equal(days[14].date, "2026-12-08");
+  assert.equal(days[29].date, "2026-12-23");
+  assert.deepEqual(days.filter((day) => day.isToday).map((day) => day.date), ["2026-12-08"]);
 });
 
-test("confirmed release replaces the planned date and the two windows use JST", () => {
-  const days = calendarDays(cards, "2026-12-01", { now: Date.parse("2026-12-15T00:00:00Z") });
-  assert.deepEqual(days.get("2026-12-10").map((event) => event.type), ["production"]);
-  assert.equal(days.get("2026-12-11")[0].hours, "00:30");
-  assert.equal(days.get("2026-12-12")[0].status, "実測あり");
-  assert.equal(days.get("2026-12-14")[0].status, "欠測");
+test("the first day of each batch shows both tasks and the following day shows review", () => {
+  const days = daysByDate([], {
+    now: Date.parse("2026-12-08T05:00:00Z"), anchor: "2026-12-09",
+  });
+  for (const date of ["2026-12-09", "2026-12-11", "2026-12-13"]) {
+    assert.equal(days[date].production, true);
+    assert.equal(days[date].review, true);
+  }
+  assert.equal(days["2026-12-08"].review, false);
+  assert.equal(days["2026-12-10"].production, false);
+  assert.equal(days["2026-12-10"].review, true);
 });
 
-test("a window can cross JST month-end and can overlap a new cycle", () => {
-  const release = { ...published, date: "2026-12-30", publishedAt: "2026-12-30T14:30:00Z", checkpoints: {} };
-  const crossing = [{ ...cards[0], date: "2026-12-30", posts: [release] }];
-  const now = Date.parse("2026-12-31T14:45:00Z");
-  const december = calendarDays(crossing, "2026-12-01", { now, anchor: "2026-12-30" });
-  const january = calendarDays(crossing, "2027-01-01", { now, anchor: "2026-12-30" });
-  assert.equal(december.get("2026-12-31")[0].hours, "23:30〜翌日 03:30");
-  assert.equal(december.get("2026-12-31")[0].status, "計測中");
-  assert.deepEqual(january.get("2027-01-02").map((event) => event.type), ["hypothesis", "production", "measure"]);
-  assert.equal(january.get("2027-01-03")[0].title, "2本目");
+test("the two-day projection starts after the last registered pair, including a legacy cycle", () => {
+  const cards = ["2026-12-09", "2026-12-12"].map((date, i) => ({
+    date, posts: [
+      { planId: "one-" + i, date },
+      { planId: "two-" + i, date: i ? "2026-12-13" : "2026-12-10" },
+    ],
+  }));
+  const days = daysByDate(cards, {
+    now: Date.parse("2026-12-12T03:00:00Z"), anchor: "2026-12-09",
+  });
+  assert.equal(days["2026-12-09"].production, true);
+  assert.equal(days["2026-12-12"].production, true);
+  assert.equal(days["2026-12-13"].production, false);
+  assert.equal(days["2026-12-13"].review, true);
+  assert.equal(days["2026-12-14"].production, true);
+  assert.equal(days["2026-12-15"].production, false);
 });
 
-test("legacy cards and a missing anchor do not turn into planned work", () => {
-  const legacy = [{ date: "2026-12-09", posts: [{ date: "2026-12-10", status: "published" }] }];
-  assert.equal(calendarDays(legacy, "2026-12-01").size, 0);
+test("unlinked historical cards do not create planning labels", () => {
+  const cards = [{ date: "2026-12-09", posts: [{ date: "2026-12-10", status: "published" }] }];
+  const days = calendarDays(cards, { now: Date.parse("2026-12-09T00:00:00Z") });
+  assert.ok(days.every((day) => !day.production && !day.review));
 });

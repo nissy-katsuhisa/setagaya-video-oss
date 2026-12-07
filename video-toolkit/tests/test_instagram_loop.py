@@ -174,6 +174,31 @@ class ImprovementLoop(unittest.TestCase):
         self.assertEqual(self.register(NOW + DAY)["status"], "not_due")
         self.assertEqual(self.count("plans"), 2)
 
+    def test_legacy_cycle_keeps_its_existing_publication_dates(self):
+        self.register()
+        # Simulate a second batch created by the previous three-day schedule.
+        older = self.db.execute("SELECT * FROM experiments ORDER BY cycle_date LIMIT 1").fetchone()
+        legacy = "suginami-2026-12-09"
+        self.db.execute("""
+            INSERT INTO experiments
+            SELECT ?, account_username, '2026-12-09', created_at, metric, source, threshold,
+                   hypothesis, change_json, reference_json, rationale_json, baseline_json, policy_json
+            FROM experiments WHERE id=?
+            """, (legacy, older["id"]))
+        self.db.execute("""
+            INSERT INTO plans (id, experiment_id, slot, planned_date, topic_id, title, sources_json, status)
+            SELECT ?, ?, 2, '2026-12-10', 'legacy-topic', title, sources_json, status
+            FROM plans WHERE experiment_id=? AND slot=2
+            """, (legacy + "-2", legacy, older["id"]))
+
+        anchor = NOW.date()
+        blocked = register(self.db, NOW + 4 * DAY, self.topics, self.references, anchor)
+        self.assertEqual(blocked["status"], "not_due")
+        queued = register(self.db, NOW + 5 * DAY, self.topics, self.references, anchor)
+        self.assertEqual(queued["status"], "registered")
+        self.assertEqual([plan["planned_date"] for plan in instructions(self.db, queued["experiment_id"])],
+                         ["2026-12-11", "2026-12-12"])
+
     def test_missing_stays_inconclusive_and_following_cycle_runs(self):
         sync(self.db, [data("only-history", NOW - 7 * DAY, hour) for hour in (24, 72)])
         experiment = self.register()
@@ -184,11 +209,14 @@ class ImprovementLoop(unittest.TestCase):
         bind(self.db, first["plan_id"], "first", NOW + 2 * DAY)
         with self.assertRaises(ValueError):
             bind(self.db, second["plan_id"], "first", NOW + 2 * DAY)
-        [result] = evaluate(self.db, NOW + 3 * DAY)
+        [result] = evaluate(self.db, NOW + 2 * DAY)
         self.assertEqual(result["verdict"], "inconclusive")
         self.assertEqual(result["posts"][0]["checkpoints"]["24"]["value"], 10)
         self.assertEqual(result["posts"][1]["checkpoints"], {})
-        self.assertEqual(self.register(NOW + 3 * DAY)["status"], "registered")
+        self.assertEqual(self.register(NOW + 2 * DAY)["status"], "registered")
+        upcoming = self.db.execute("SELECT planned_date FROM plans ORDER BY planned_date").fetchall()
+        self.assertEqual([row["planned_date"] for row in upcoming],
+                         ["2026-12-06", "2026-12-07", "2026-12-08", "2026-12-09"])
         self.assertEqual(self.count("plans"), 4)
         self.assertEqual(self.count("experiment_posts"), 1)
 
@@ -219,7 +247,7 @@ class ImprovementLoop(unittest.TestCase):
         self.assertEqual(cards[0]["result"]["comparisons"]["24"]["difference"], 9)
         self.assertEqual(cards[0]["posts"][0]["checkpoints"]["72"], 48)
         self.assertEqual(cards[1]["status"], "legacy")
-        following = self.register(NOW + 3 * DAY)
+        following = self.register(NOW + 4 * DAY)
         self.assertEqual(following["rationale"]["previous_feedback"]["experiment_id"], first["experiment_id"])
         self.assertEqual(following["rationale"]["previous_feedback"]["verdict"], "unfavorable")
         self.assertNotEqual(following["change"]["variable"], first["change"]["variable"])
@@ -258,8 +286,8 @@ class ImprovementLoop(unittest.TestCase):
         args = parser().parse_args(["cycle", "--d1-api", "--topics", str(self.folder / "missing.json"),
                                     "--site-checkout", str(self.site), "--receipts", str(publication)])
         with patch("instagram_loop.sync_from_d1", side_effect=lambda db, _: sync(db, [row])):
-            result = run(self.db, args, NOW + 3 * DAY)
-            again = run(self.db, args, NOW + 3 * DAY)
+            result = run(self.db, args, NOW + 2 * DAY)
+            again = run(self.db, args, NOW + 2 * DAY)
         self.assertEqual(result["planning"]["status"], "waiting_for_topics")
         self.assertEqual(result["publication_receipts_pending"], [])
         self.assertTrue(result["sites"]["changed"])

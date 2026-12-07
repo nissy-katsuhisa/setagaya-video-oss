@@ -5,6 +5,8 @@ from pathlib import Path
 from instagram_d1 import ACCOUNT, METRICS, reel_url
 from instagram_ledger import JST, MINIMUM, THRESHOLDS, WINDOWS, baseline, encode, iso, transaction
 
+CYCLE_DAYS = 2
+
 CHANGES = {
     "hook_caption_scale": ("100%", "110%", "冒頭字幕を拡大する"),
     "hook_caption_color": ("white", "yellow", "冒頭字幕を黄色にする"),
@@ -143,13 +145,14 @@ def register(db, now, topics_file, reference_dir, anchor=None):
                               (ACCOUNT, cycle)).fetchone()
         if existing:
             return {"status": "already_registered", "experiment_id": existing["id"]}
-        first = db.execute("SELECT MIN(cycle_date) FROM experiments WHERE account_username=?", (ACCOUNT,)).fetchone()[0]
-        if first:
-            stored = calendar_date.fromisoformat(first)
-            if anchor and (stored - anchor).days % 3:
-                raise ValueError("指定した起点が台帳の3日周期と一致しません")
-            anchor = anchor or stored
-        if anchor and ((date - anchor).days < 0 or (date - anchor).days % 3):
+        latest = db.execute("SELECT MAX(cycle_date) FROM experiments WHERE account_username=?", (ACCOUNT,)).fetchone()[0]
+        if latest:
+            last_cycle = calendar_date.fromisoformat(latest)
+            if date < last_cycle + timedelta(days=CYCLE_DAYS):
+                return {"status": "not_due", "date": cycle}
+            # Start the new cadence after the latest plan's two publication dates.
+            anchor = max(anchor, last_cycle) if anchor else last_cycle
+        if anchor and ((date - anchor).days < 0 or (date - anchor).days % CYCLE_DAYS):
             return {"status": "not_due", "date": cycle}
         if not topics_file.is_file():
             raise TopicsUnavailable(f"議題の候補ファイルがありません（{topics_file}）")

@@ -46,7 +46,7 @@ def parser():
     d1_options(commands.add_parser("sync", help="既存D1から実測を取り込む"), required=True)
     d1_options(commands.add_parser("baseline", help="KPI別に60日間の両窓の実測数を確認"))
 
-    planning_options(commands.add_parser("plan", help="JSTの3日周期で仮説と2本を事前登録"))
+    planning_options(commands.add_parser("plan", help="JSTの2日周期で仮説と2本を事前登録"))
     cycle = commands.add_parser("cycle", help="同期、公開IDの紐づけ、評価、当日分の企画")
     d1_options(cycle, required=True)
     planning_options(cycle)

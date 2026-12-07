@@ -44,7 +44,7 @@ python video-toolkit/instagram_loop.py baseline \
 
 ## 議題、参考リール、制作
 
-毎日 JST に `cycle` を実行すると、同期と過去分の評価を先に行う。JST の起点から3日ごとに、当日と翌日用の計画を1本ずつ登録する。初回の実行日が既定の起点。開始日を予約する場合は `--anchor YYYY-MM-DD` を固定する。同じ日の再実行は登録済みの実験を返す。
+毎日 JST に `cycle` を実行すると、同期と過去分の評価を先に行う。JST の起点から2日おきに仮説を1つ立て、当日と翌日用の計画を1本ずつ登録する。初回の実行日が既定の起点。開始日を指定する場合は `--anchor YYYY-MM-DD` を使う。既存の台帳は直近の実験日から数え、登録済みの2本の日程を引き継ぐ。同じ日の再実行は登録済みの実験を返す。
 
 ```sh
 python video-toolkit/instagram_loop.py cycle --d1-api
@@ -116,16 +116,16 @@ import { mountReelCalendar } from "./suginami-calendar.mjs";
 mountReelCalendar(document.getElementById("reel-calendar"), data.hypotheses);
 ```
 
-`save` は各検証用投稿に計画 ID `planId` と、台帳に紐づいた Instagram の確定公開日時 `publishedAt` を含める。公開前は `planned_date` の日付だけを表示し、計測枠は確定公開日時から計算する。24時間と72時間の実測判定は既存の `checkpoints` に従う。
+カレンダーは月曜始まりの7列で、日本時間の今日を含む30日を表示する。内訳は前14日、今日、後15日。日付のほかは「仮説・動画作成」と「審査・予約」のラベルを表示する。登録済み日程は `hypotheses.json` の実験日と、`planId` がある投稿の計画日から読む。
 
-定期タスクの起点が確定したら、描画の第3引数に `{ anchor: "YYYY-MM-DD", scheduled: true }` を渡す。実行が未確認のときは `scheduled` を省略する。カレンダーでの表示と実行は独立している。JavaScript の日付と計測窓は `node --test video-toolkit/tests/suginami_calendar.test.mjs` で確認できる。
+台帳に実験が入る前に初回の運用日が確定したら、描画の第3引数に `{ anchor: "YYYY-MM-DD" }` を渡す。登録後は直近の実験日を基準に2日おきの制作日程を見込む。「審査・予約」は毎日15:30の審査と、承認済み動画の既存投稿フローへの引き渡しを表す。表示する日付とラベルは `node --test video-toolkit/tests/suginami_calendar.test.mjs` で確認できる。
 
 ## Cloud の制作タスク
 
 制作と審査用に別々の Codex Cloud 実行を使う。同じ台帳を共有するため、制作と審査の実行時刻には余裕を持たせる。
 
 1. 新しい作業領域でリポジトリの `main` を開き、`python -m pip install -r video-toolkit/requirements-collect.txt -r video-toolkit/requirements.txt` で既存制作キットの依存関係を用意する。
-2. `python video-toolkit/instagram_run.py --secret-stdin cycle --anchor YYYY-MM-DD` を実行する。共有状態の復元、公開結果の受け取り、杉並区議会の公式録画一覧からの議題候補補充、D1 同期、評価、当日分の制作指示の発行、Sites への書き戻しまでを実行する。初回の `--anchor` を以降も保持する。比較対象が2本未満でも制作指示を出す。
+2. `python video-toolkit/instagram_run.py --secret-stdin cycle --anchor YYYY-MM-DD` を実行する。共有状態の復元、公開結果の受け取り、杉並区議会の公式録画一覧からの議題候補補充、D1 同期、評価、2日おきの仮説登録と2本分の制作指示の発行、Sites への書き戻しまでを実行する。初回の `--anchor` を以降も保持する。比較対象が2本未満でも制作指示を出す。仮説を登録した実行で、そのまま2本の素材確認と制作に進む。
 3. `work` の `produce` だけを制作する。`python video-toolkit/instagram_run.py gather 計画ID` で、その議題の公式録画を保存する。公式会議録や録画から、同じ論点について質問・答弁それぞれの発言者、正確な開始・終了秒、引用箇所を確認し、既存の照合形式に各発言の `quote` を加えた `evidence.json` を作る。引用や時刻を確認できない場合は根拠が揃うまで制作を待つ。
 4. `python video-toolkit/instagram_run.py prepare 計画ID local/…/evidence.json` が出力する構成指示とスキーマから、同じフォルダーに `result.json` を作る。画面の字幕は短くし、公式の決定と検討中の説明を区別する。`python video-toolkit/instagram_run.py render 計画ID --producer 制作実行ID` で既存の日本語TTSとレンダラーを使い、当該実験の変更を映像に適用する。共通の冒頭素材を `local/assets/suginami-opening.mp4` で再利用する。
 5. 完成した候補に対して `review-request.json` が作られたら、制作実行で `instagram_cloud.py --secret-stdin save` を実行する。失敗した議題についても照合途中の資料を同じ方法で保存し、次回に再開できるようにする。
@@ -157,7 +157,7 @@ CloudとSites間では一時鍵でWebhookを暗号化して受け渡し、Cloud�
 
 | 日本時間 | 処理 |
 | --- | --- |
-| 毎日 09:30 | Codex Cloud でD1を同期して過去分を評価する。3日ごとの起点日に2本を登録し、制作指示を出す |
+| 毎日 09:30 | Codex Cloud でD1を同期して過去分を評価する。2日おきに仮説を登録し、同じ実行で2本の制作に進む |
 | 毎日 15:30 | 別の Codex Cloud 実行で、完成した候補を独立審査する |
 | 計画日の 18:00 | 既存の承認・投稿フローでの公開枠 |
 | 毎日 19:00 | 固定時刻への切り替え後、Cloudflare Worker で対象リールを計測する |
