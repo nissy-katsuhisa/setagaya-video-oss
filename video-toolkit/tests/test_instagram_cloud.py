@@ -1,16 +1,17 @@
 from contextlib import ExitStack
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from instagram_cloud import Conflict, LEDGER, local_receipts, normalized_receipt, restore, save
 from instagram_discord import approved_attachment
 from instagram_ledger import bind, ledger, sync
 from instagram_planning import register
-from instagram_production import write_json
+from instagram_production import sha256, write_json
+from instagram_publish import JST, candidate, capture_attempt, publish_today
 from instagram_run import editorial_packet, locations, narration_settings, work_orders
 from suginami_sources import QUESTION_FIELDS, RECORDING_FIELDS, SPEECH_FIELDS, topic_id, write_csv
 
@@ -45,6 +46,90 @@ class MemoryStore:
 
     def receipts(self):
         return iter(self.published)
+
+    def publication(self, receipt):
+        self.published.append(receipt)
+        return receipt
+
+
+class PublishingSafety(unittest.TestCase):
+    day = date(2026, 12, 12)
+    plan = "suginami-2026-12-12-1"
+    caption = "審査済みの投稿文"
+    video = b"approved video"
+
+    def setUp(self):
+        self.store = MemoryStore()
+        self.manifest = {"version": 1, "files": {}}
+        self.revision = self.store.store_state(self.manifest, None)
+        self.api = Mock()
+        self.api.check.return_value = True
+        self.api.rows.return_value = []
+        self.now = datetime(2026, 12, 12, 18, tzinfo=JST)
+
+    def claim(self):
+        capture_attempt(self.store, self.manifest, self.revision, self.day, self.plan, self.caption, self.video)
+
+    def test_publish_claims_have_distinct_hashes(self):
+        self.claim()
+        with self.assertRaises(Conflict):
+            self.claim()
+        self.assertEqual(len(self.store.blobs), 2)
+
+    def test_existing_attempt_only_reconciles(self):
+        self.claim()
+        with patch("instagram_publish.candidate", return_value=(self.plan, self.caption, self.video)):
+            result = publish_today(self.api, self.store, self.now, self.day)
+            self.assertEqual(result["status"], "awaiting_reconciliation")
+            self.api.rows.return_value = [{
+                "id": "180000000000001",
+                "caption": self.caption,
+                "media_product_type": "REELS",
+                "timestamp": "2026-12-12T09:10:00+00:00",
+                "permalink": "https://www.instagram.com/reel/example/",
+            }]
+            result = publish_today(self.api, self.store, self.now, self.day)
+        self.assertEqual(result["status"], "already_published")
+        self.assertEqual(self.store.published, [{"plan_id": self.plan, "media_id": "180000000000001"}])
+        self.api.prepare.assert_not_called()
+        self.api.graph.assert_not_called()
+
+    def test_does_not_publish_before_the_slot_or_start_date(self):
+        for now, first_day in ((self.now.replace(hour=17, minute=59), self.day),
+                               (self.now, date(2026, 12, 13))):
+            with self.assertRaises(ValueError):
+                publish_today(self.api, self.store, now, first_day)
+        self.api.check.assert_not_called()
+
+    def test_ready_container_is_published_once_and_recorded(self):
+        container = "180000000000002"
+        media_id = "180000000000003"
+        self.api.graph.side_effect = [
+            {"id": media_id},
+            {"id": media_id, "caption": self.caption, "media_product_type": "REELS",
+             "timestamp": "2026-12-12T09:01:00+00:00", "permalink": "https://www.instagram.com/reel/example/"},
+            {"is_ai_generated": True},
+        ]
+
+        def check_claim_before_upload(*args):
+            self.assertEqual(len(self.store.manifest["files"]), 1)
+            return container
+
+        self.api.prepare.side_effect = check_claim_before_upload
+        with patch("instagram_publish.candidate", return_value=(self.plan, self.caption, self.video)):
+            with patch("instagram_publish.datetime", wraps=datetime) as clock:
+                clock.now.return_value = self.now
+                result = publish_today(self.api, self.store, self.now, self.day)
+            self.assertEqual(result["status"], "published")
+            self.assertIs(result["ai_info"], True)
+            result = publish_today(self.api, self.store, self.now, self.day)
+        self.assertEqual(result["status"], "already_published")
+        self.assertEqual(self.store.published, [{"plan_id": self.plan, "media_id": media_id}])
+        self.api.prepare.assert_called_once_with(self.caption, self.video)
+        self.api.wait_until_ready.assert_called_once_with(container)
+        publish_calls = [call for call in self.api.graph.call_args_list if call.args[0].endswith("/media_publish")]
+        self.assertEqual(len(publish_calls), 1)
+        self.assertEqual(publish_calls[0].kwargs["body"], {"creation_id": container})
 
 
 class CloudPipeline(unittest.TestCase):
@@ -110,6 +195,36 @@ class CloudPipeline(unittest.TestCase):
         self.assertEqual(local_receipts(self.second, self.store), {"receipts": 1})
         self.assertEqual(local_receipts(self.second, self.store), {"receipts": 1})
         self.assertTrue((self.second / "publishing/instagram-publications" / (plan + ".json")).is_file())
+
+    def test_publish_candidate_uses_the_exact_reviewed_handoff(self):
+        day = date(2026, 12, 12)
+        topics = self.local / "publishing/suginami-topics.json"
+        write_json(topics, {"topics": [
+            {"topic_id": f"topic-{index}", "title": f"議題{index}",
+             "sources": ["https://suginami.gijiroku.com/voices/g07_Video_Search.asp"]}
+            for index in (1, 2)]})
+        root = self.local / "publishing/experiments"
+        with ledger(self.local / LEDGER) as db:
+            plan_id = register(db, datetime(2026, 12, 12, tzinfo=JST), topics,
+                               self.local / "reel-analysis")["experiment_id"] + "-1"
+            plan = root / plan_id / "video-plan.json"
+            write_json(plan, {"title": "承認された投稿", "post_caption": "承認された投稿文"})
+            video = root / plan_id / "final.mp4"
+            video.write_bytes(b"exact reviewed video")
+            artifact = {"plan": plan.name, "video": video.name, "plan_sha256": sha256(plan),
+                        "video_sha256": sha256(video), "producer": "producer"}
+            review = {"video_sha256": artifact["video_sha256"], "plan_sha256": artifact["plan_sha256"],
+                      "reviewer": "reviewer", "checks": {
+                          "official_facts": True, "treatment": True, "playback": True,
+                      }}
+            db.execute("UPDATE plans SET status='ready', artifact_json=?, review_json=? WHERE id=?",
+                       (json.dumps(artifact), json.dumps(review), plan_id))
+            work_orders(db, root)
+        save(self.local, self.store, initialize=True)
+        manifest, _ = self.store.state()
+        self.assertEqual(candidate(self.store, manifest, self.second, day),
+                         (plan_id, "承認された投稿文", b"exact reviewed video"))
+        self.assertIsNone(candidate(self.store, manifest, self.second, date(2026, 12, 13)))
 
     def test_both_videos_keep_the_same_narration_voice(self):
         profile = narration_settings(self.local, "suginami-2026-12-09", "openjtalk")
