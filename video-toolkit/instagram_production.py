@@ -10,6 +10,7 @@ import tempfile
 from editorial import official_url
 from instagram_ledger import encode, transaction
 from instagram_planning import CHANGES, read_json
+from instagram_video import fit_upload_size
 
 
 def write_json(path, data):
@@ -115,6 +116,7 @@ def render(db, plan_id, input_path, root, producer, font=None):
             write_json(staged_plan, relocatable)
             make_video(staged_plan, stage / "final.mp4", font)
             staged_video = stage / "final.mp4"
+            fit_upload_size(staged_video)
             applied, video = folder / "video-plan.json", folder / "final.mp4"
             with transaction(db):
                 if db.execute("SELECT 1 FROM experiment_posts WHERE plan_id=?", (plan_id,)).fetchone():

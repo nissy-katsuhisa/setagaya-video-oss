@@ -138,6 +138,8 @@ mountReelCalendar(document.getElementById("reel-calendar"), data.hypotheses);
 2. 事実・変更・再生の検査結果を既存のレビュー形式に記入し、`python video-toolkit/instagram_run.py review 計画ID local/…/review.json` を実行する。承認済みの計画には素材のハッシュを添えた `publication-handoff.json` が発行される。レビュー後に `instagram_cloud.py --secret-stdin save` で共有状態とダッシュボードを更新する。
 3. 既存の投稿フローは承認済みの `publication-handoff.json` と完成ファイルを使う。Instagram が公開完了を返した時点で、投稿フロー側が元の `plan_id` と公開結果を次のどちらかの形式で記録する。同じ公開情報の再送は同じ結果を返し、異なる情報による上書きは拒否される。予定や公開失敗は受け渡しの対象外。
 
+定期投稿は18:00 JST以降に `python video-toolkit/instagram_publish.py --from-date YYYY-MM-DD` を実行する。Sitesのサービス認証は標準入力の1行で、Metaのアクセスは `INSTAGRAM_PUBLISH_ACCESS_TOKEN` で渡す。`--from-date` を省略するとMetaの接続と投稿権限の照会だけを行う。投稿用のMP4は審査前に5,800,000バイト以内に書き出し、公開タスクは審査済みの版とSHA-256を照合する。投稿の実行記録があれば公開一覧を照合し、同日の再送を止める。
+
 ```sh
 python video-toolkit/instagram_cloud.py --secret-stdin publication 計画ID --media-id InstagramメディアID
 python video-toolkit/instagram_cloud.py --secret-stdin publication 計画ID --permalink https://www.instagram.com/reel/SHORTCODE/
