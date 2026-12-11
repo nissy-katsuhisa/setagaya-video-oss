@@ -101,6 +101,36 @@ class PublishingSafety(unittest.TestCase):
                 publish_today(self.api, self.store, now, first_day)
         self.api.check.assert_not_called()
 
+    def test_ready_container_is_published_once_and_recorded(self):
+        container = "180000000000002"
+        media_id = "180000000000003"
+        self.api.graph.side_effect = [
+            {"id": media_id},
+            {"id": media_id, "caption": self.caption, "media_product_type": "REELS",
+             "timestamp": "2026-12-12T09:01:00+00:00", "permalink": "https://www.instagram.com/reel/example/"},
+            {"is_ai_generated": True},
+        ]
+
+        def check_claim_before_upload(*args):
+            self.assertEqual(len(self.store.manifest["files"]), 1)
+            return container
+
+        self.api.prepare.side_effect = check_claim_before_upload
+        with patch("instagram_publish.candidate", return_value=(self.plan, self.caption, self.video)):
+            with patch("instagram_publish.datetime", wraps=datetime) as clock:
+                clock.now.return_value = self.now
+                result = publish_today(self.api, self.store, self.now, self.day)
+            self.assertEqual(result["status"], "published")
+            self.assertIs(result["ai_info"], True)
+            result = publish_today(self.api, self.store, self.now, self.day)
+        self.assertEqual(result["status"], "already_published")
+        self.assertEqual(self.store.published, [{"plan_id": self.plan, "media_id": media_id}])
+        self.api.prepare.assert_called_once_with(self.caption, self.video)
+        self.api.wait_until_ready.assert_called_once_with(container)
+        publish_calls = [call for call in self.api.graph.call_args_list if call.args[0].endswith("/media_publish")]
+        self.assertEqual(len(publish_calls), 1)
+        self.assertEqual(publish_calls[0].kwargs["body"], {"creation_id": container})
+
 
 class CloudPipeline(unittest.TestCase):
     def setUp(self):
