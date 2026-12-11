@@ -1,6 +1,6 @@
 # 杉並区議会リールの改善ループ
 
-対象は Instagram の `@marumie_suginamikugikai`。計測は既存の Cloudflare Worker `setagaya-social-ledger` と15分間隔の Cron に任せる。Codex Cloud は本番 D1 を読み、`local/publishing/social.sqlite3` に同期する。Instagram での公開・編集・予約は既存の投稿フローで行う。
+対象は Instagram の `@marumie_suginamikugikai`。計測は既存の Cloudflare Worker `setagaya-social-ledger` とその Cron が担当する。Codex Cloud は本番 D1 を読み、`local/publishing/social.sqlite3` に同期する。計画日の公開には Meta 公式 API を使う。
 
 以下はリポジトリのルートで実行する。Python 3.10以上、SQLite 3.35以上が必要。動画制作には [制作キット](README.md) の依存関係、FFmpeg、FFprobe、日本語フォントを用意する。
 
@@ -118,11 +118,11 @@ mountReelCalendar(document.getElementById("reel-calendar"), data.hypotheses);
 
 カレンダーは月曜始まりの7列で、日本時間の今日を含む30日を表示する。内訳は前14日、今日、後15日。日付のほかは「仮説・動画作成」と「審査・予約」のラベルを表示する。登録済み日程は `hypotheses.json` の実験日と、`planId` がある投稿の計画日から読む。
 
-台帳に実験が入る前に初回の運用日が確定したら、描画の第3引数に `{ anchor: "YYYY-MM-DD" }` を渡す。登録後は直近の実験日を基準に2日おきの制作日程を見込む。「審査・予約」は毎日15:30の審査と、承認済み動画の既存投稿フローへの引き渡しを表す。表示する日付とラベルは `node --test video-toolkit/tests/suginami_calendar.test.mjs` で確認できる。
+台帳に実験が入る前に初回の運用日が確定したら、描画の第3引数に `{ anchor: "YYYY-MM-DD" }` を渡す。登録後は直近の実験日を基準に2日おきの制作日程を見込む。「審査・予約」のラベルは計画日の公開枠を表す。審査自体は制作が完了したときに始める。表示する日付とラベルは `node --test video-toolkit/tests/suginami_calendar.test.mjs` で確認できる。
 
 ## Cloud の制作タスク
 
-制作と審査用に別々の Codex Cloud 実行を使う。同じ台帳を共有するため、制作と審査の実行時刻には余裕を持たせる。
+毎日09:30（日本時間）の Codex Cloud タスクで制作と評価を行う。完成物を保存した時点で、同じタスクの中から独立審査をサブエージェントに依頼する。
 
 1. 新しい作業領域でリポジトリの `main` を開き、`python -m pip install -r video-toolkit/requirements-collect.txt -r video-toolkit/requirements.txt` で既存制作キットの依存関係を用意する。
 2. `python video-toolkit/instagram_run.py --secret-stdin cycle --anchor YYYY-MM-DD` を実行する。共有状態の復元、公開結果の受け取り、杉並区議会の公式録画一覧からの議題候補補充、D1 同期、評価、2日おきの仮説登録と2本分の制作指示の発行、Sites への書き戻しまでを実行する。初回の `--anchor` を以降も保持する。比較対象が2本未満でも制作指示を出す。仮説を登録した実行で、そのまま2本の素材確認と制作に進む。
@@ -132,20 +132,24 @@ mountReelCalendar(document.getElementById("reel-calendar"), data.hypotheses);
 
 既存の Gemini ナレーションを使えない場合は、Cloud 内で `python -m pip install --only-binary=:all: pyopenjtalk-plus==0.4.1.post10` を実行し、実験の最初の動画から `render ... --voice-engine openjtalk` を両方に指定できる。音声設定は実験IDごとに固定する。Open JTalk の音声クレジットは MP4 と投稿引き継ぎJSONに入るので、既存投稿フローで投稿文にも反映する。
 
-## 独立審査と既存の投稿フロー
+## 独立審査と公開
 
-1. 独立した Cloud タスクで `instagram_cloud.py --secret-stdin restore` と `instagram_run.py orders` を実行する。`independent_review` の計画を対象に、制作時の回答から独立して公式資料と録画を確認し、完成MP4の映像・音声・字幕と照合する。レビューはファイルの版に紐づけ、肯定が確認できない検査を通過扱いにしない。
-2. 事実・変更・再生の検査結果を既存のレビュー形式に記入し、`python video-toolkit/instagram_run.py review 計画ID local/…/review.json` を実行する。承認済みの計画には素材のハッシュを添えた `publication-handoff.json` が発行される。レビュー後に `instagram_cloud.py --secret-stdin save` で共有状態とダッシュボードを更新する。
-3. 既存の投稿フローは承認済みの `publication-handoff.json` と完成ファイルを使う。Instagram が公開完了を返した時点で、投稿フロー側が元の `plan_id` と公開結果を次のどちらかの形式で記録する。同じ公開情報の再送は同じ結果を返し、異なる情報による上書きは拒否される。予定や公開失敗は受け渡しの対象外。
+1. 制作担当は `review-request.json` と完成ファイルを非公開 R2 に保存する。前回から残っている審査待ちのうち、投稿計画日が当日以降の完成品も対象にする。
+2. 制作の会話履歴を継承しないサブエージェントに、審査依頼、公式資料と録画、完成 MP4 のパスを渡す。サブエージェントは公式資料との整合、適用した変更、映像・音声・字幕、出典と権利を独立に確認し、素材の SHA-256 を含む審査 JSON を返す。
+3. 制作担当は結果を受け取り、`python video-toolkit/instagram_run.py review 計画ID local/…/review.json` で審査を記録する。合格した版には `publication-handoff.json` が発行される。`instagram_cloud.py --secret-stdin save` で共有し、合格を条件に投稿工程へ引き渡す。審査結果待ちの版は審査待ちとして保存する。
 
-定期投稿は18:00 JST以降に `python video-toolkit/instagram_publish.py --from-date YYYY-MM-DD` を実行する。Sitesのサービス認証は標準入力の1行で、Metaのアクセスは `INSTAGRAM_PUBLISH_ACCESS_TOKEN` で渡す。`--from-date` を省略するとMetaの接続と投稿権限の照会だけを行う。投稿用のMP4は審査前に5,800,000バイト以内に書き出し、公開タスクは審査済みの版とSHA-256を照合する。投稿の実行記録があれば公開一覧を照合し、同日の再送を止める。
+18:00（日本時間）のタスクで `python video-toolkit/instagram_publish.py --from-date YYYY-MM-DD` を実行する。Sites のサービス認証は標準入力の1行で、Meta のアクセスは `INSTAGRAM_PUBLISH_ACCESS_TOKEN` で渡す。`--from-date` を省略すると Meta の接続と投稿権限の照会になる。投稿用の MP4 は審査前に5,800,000バイト以内に書き出す。公開タスクは、当日の審査済み動画と投稿文を照合して最大1本を AI 情報ラベル付きで公開し、Meta で確認した投稿 ID を非公開 R2 に記録する。投稿の実行記録があるときは公開一覧を照合し、同日の再送を止める。
+
+公開の確定後、同じ実行で `python video-toolkit/instagram_followup.py --plan-id 計画ID` を呼ぶ。Sites のサービス認証は標準入力の1行で渡す。既存の定期タスクが非公開 R2 から取得する同一コードの SHA-256 は `5991d8636d8e410c9613248b4567100ca1f8363c4c79b1706dad8924f15c5fc9`。この処理は非公開 R2 の公開記録と本番 D1 の投稿 ID・公開日が一致してから、台帳、ダッシュボード、Discord を更新する。D1 への到着を待つ結果は、次回09:30の同期・評価で照合し、確認できた最新の実測を反映する。
+
+既存の別経路で公開したリールを照合するときは、確定したメディア ID または公開 URL を記録できる。
 
 ```sh
 python video-toolkit/instagram_cloud.py --secret-stdin publication 計画ID --media-id InstagramメディアID
 python video-toolkit/instagram_cloud.py --secret-stdin publication 計画ID --permalink https://www.instagram.com/reel/SHORTCODE/
 ```
 
-次回の制作タスクでこの結果を取り込み、D1 で確認した投稿に紐づける。D1 に未収録の公開結果は後日再照合する。手動で同期して公開時刻を確認する場合は従来の `bind` と `evaluate` も利用できる。
+次回の制作タスクでこの結果を取り込み、D1 で確認した投稿に紐づける。手動で同期して公開時刻を確認する場合は `bind` と `evaluate` も利用できる。
 
 ## Discord の動画完成通知
 
@@ -157,15 +161,11 @@ CloudとSites間では一時鍵でWebhookを暗号化して受け渡し、Cloud�
 
 ## 定期実行の確認
 
-| 日本時間 | 処理 |
+| Codex Cloud の起動時刻（日本時間） | 処理 |
 | --- | --- |
-| 毎日 09:30 | Codex Cloud でD1を同期して過去分を評価する。2日おきに仮説を登録し、同じ実行で2本の制作に進む |
-| 毎日 15:30 | 別の Codex Cloud 実行で、完成した候補を独立審査する |
-| 計画日の 18:00 | 既存の承認・投稿フローでの公開枠 |
-| 毎日 19:00 | 固定時刻への切り替え後、Cloudflare Worker で対象リールを計測する |
+| 毎日 09:30 | D1 を同期し、過去の実測を評価する。通常は2日おきに仮説と2本の制作を進め、保存済みの完成物をサブエージェントが審査する |
+| 毎日 18:00 | 当日の審査済みリールを Meta 公式 API で公開する。公開が確認できた分の D1 照合、ダッシュボード更新、Discord 通知を同じ実行で始める |
 
-18:00に公開したリールは、翌日と3日後の19:00が公開後25時間と73時間で、どちらも既存の計測窓に入る。Cloudflare Cron の19:00 JSTは `0 10 * * *`（UTC）。公開がずれた場合もInstagramの確定公開日時を基準にする。19:00の取得が計測窓から外れる場合や、取得に失敗した場合は、計測窓が開いている間に既存の取得経路で補う。窓内に実測がなければ欠測として記録する。
-
-Cloudflare側を切り替える前に、既存 Worker の15分 Cron が他のアカウントや処理に使われているか、直近の公開リールに計測待ちがあるかを確認する。共用 Cron は維持し、対象リールの計測だけに固定時刻を適用する。設定変更後は本番D1の観測時刻を確認する。Cloud側の作業結果には台帳の版、評価件数、制作・審査待ち、公開待ち、ダッシュボードへの反映状況を記録する。
+Cloudflare Worker が取得した本番 D1 の実測を、Instagram の確定公開日時を起点とする24時間・72時間の計測窓に当てはめる。窓内に実測がなければ欠測として記録する。Cloud 側の作業結果には、台帳の版、制作・審査待ち、公開結果、D1 待ち、ダッシュボードへの反映状況を記録する。
 
 本番の定期登録前に、別の Cloud 実行で共有状態の復元、本番 D1 の読み取りと Sites の読み書きを確認する。テストだけを実行する場合は `video-toolkit` 内で `python -m unittest discover -s tests -v` を使う。テストの台帳と計測値は一時領域に作成する。
