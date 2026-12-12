@@ -16,7 +16,7 @@ from instagram_production import write_json
 
 INDEX = "https://suginami.gijiroku.com/voices/g07_Video_Search.asp"
 MINUTES = "https://suginami.gijiroku.com/voices/voices/g08v_viewh.asp"
-QUESTION_FIELDS = ("date", "speaker", "question", "official_url", "recording_url", "parent")
+QUESTION_FIELDS = ("date", "speaker", "question", "official_url", "recording_url", "parent", "topic_id")
 RECORDING_FIELDS = ("id", "type", "date", "official_url", "media_file", "media_sha256", "duration_s")
 SPEECH_FIELDS = ("date", "speaker", "role", "text", "official_url", "fino", "huid")
 MEETING = re.compile(r"会議日\s*[:：]\s*令和\s*(\d+)年\s*(\d+)月\s*(\d+)日")
@@ -41,15 +41,23 @@ def official_links(soup, base, name, key):
 
 
 def question_rows(soup, source):
-    heading = MEETING.search(soup.get_text(" ", strip=True))
-    if not heading:
-        return []
-    year, month, day = map(int, heading.groups())
-    meeting = date(year + 2018, month, day).isoformat()
+    meeting = None
     questions = []
     for row in soup.find_all("tr"):
         cells = row.find_all("td", recursive=False)
-        if len(cells) < 4 or cells[0].get_text(strip=True) not in {"一般質問", "代表質問"}:
+        if not cells:
+            continue
+        if "kaigi_date" in cells[0].get("class", []):
+            heading = MEETING.search(cells[0].get_text(" ", strip=True))
+            meeting = None
+            if heading:
+                year, month, day = map(int, heading.groups())
+                meeting = date(year + 2018, month, day).isoformat()
+            continue
+        if meeting is None or len(cells) < 4:
+            continue
+        category = cells[0].get_text(strip=True)
+        if category not in {"一般質問", "代表質問"}:
             continue
         videos = list(official_links(cells[3], source, "g07_Video_View.asp", "SrchID"))
         if not videos:
@@ -63,11 +71,13 @@ def question_rows(soup, source):
         speaker = re.split(r"[（(]", cells[1].get_text(" ", strip=True), maxsplit=1)[0].strip()
         if speaker and title:
             questions.append({"date": meeting, "speaker": speaker, "question": title,
-                              "official_url": videos[0], "recording_url": videos[0], "parent": cells[0].get_text(strip=True)})
+                              "official_url": videos[0], "recording_url": videos[0], "parent": category})
     return questions
 
 
 def topic_id(row):
+    if row.get("topic_id"):
+        return row["topic_id"]
     fields = [row[key] for key in ("date", "speaker", "question", "official_url")]
     return "Q" + hashlib.sha256(json.dumps(fields).encode()).hexdigest()[:12]
 
@@ -96,12 +106,22 @@ def discover(folder, queue):
     options = {}
     for link in meetings[:10]:
         for row in question_rows(page(link), link):
-            options[topic_id(row)] = row
+            options[row["recording_url"]] = row
     if not options:
         raise ValueError("杉並区議会の公式録画一覧から議題を取得できません")
     question_file = folder / "questions.csv"
     prior = {topic_id(row): row for row in read_csv(question_file)}
-    write_csv(question_file, QUESTION_FIELDS, (prior | options).values())
+    prior_ids = {}
+    for identifier, row in prior.items():
+        prior_ids.setdefault(row["recording_url"], []).append(identifier)
+    refreshed = {}
+    for recording_url, row in options.items():
+        # Preserve IDs in existing work orders when a recording's date is corrected.
+        identifiers = prior_ids.get(recording_url) or [topic_id(row)]
+        refreshed[identifiers[0]] = row
+        for identifier in identifiers:
+            prior[identifier] = row | {"topic_id": identifier}
+    write_csv(question_file, QUESTION_FIELDS, prior.values())
     for name, fields in (("speeches.csv", SPEECH_FIELDS), ("recordings.csv", RECORDING_FIELDS)):
         dest = folder / name
         if not dest.exists():
@@ -110,7 +130,7 @@ def discover(folder, queue):
         write_json(folder / "sources.json", {"documents": []})
     known = json.loads(queue.read_text(encoding="utf-8"))["topics"] if queue.is_file() else []
     seen = {item["topic_id"] for item in known}
-    newest = sorted(options.items(), key=lambda item: item[1]["date"], reverse=True)
+    newest = sorted(refreshed.items(), key=lambda item: item[1]["date"], reverse=True)
     additions = [{"topic_id": identifier, "title": row["question"], "sources": [row["official_url"], MINUTES]}
                  for identifier, row in newest if identifier not in seen]
     write_json(queue, {"topics": known + additions})
@@ -144,6 +164,9 @@ def download(folder, identifier):
     records = {row["id"]: row for row in read_csv(folder / "recordings.csv")}
     existing = records.get(key)
     if existing and stored.is_file() and inspect_recording(stored)[0] == existing["media_sha256"]:
+        if existing["date"] != row["date"]:
+            existing["date"] = row["date"]
+            write_csv(folder / "recordings.csv", RECORDING_FIELDS, records.values())
         return existing
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
         target = Path(tmp) / "recording.mp4"
