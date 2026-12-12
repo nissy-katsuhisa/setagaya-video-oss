@@ -80,7 +80,9 @@ def questions_from(data, dates, topics, ward="setagaya"):
         if topics and not any(compact(topic) in heading for topic in topics):
             continue
         fields = [row[key] for key in ("date", "speaker", "question", "official_url")]
-        identifier = "Q" + hashlib.sha256(json.dumps(fields).encode()).hexdigest()[:12]
+        identifier = row.get("topic_id") if ward == "suginami" else None
+        if not identifier:
+            identifier = "Q" + hashlib.sha256(json.dumps(fields).encode()).hexdigest()[:12]
         url = official_url(row["official_url"], ward)
         recording = row.get("recording_url") or (url if "tpl=play_vod" in url else "")
         questions[identifier] = {
