@@ -19,6 +19,7 @@ from instagram_loop import run
 from instagram_planning import read_json
 from instagram_production import approved_video_plan, plan_lock, posting_caption, render, review, selected_plan, write_json
 from suginami_sources import discover, download
+from suginami_minutes import MODE, evidence_sources, text_field, verified_topics
 
 
 def locations(local):
@@ -60,12 +61,24 @@ def work_orders(db, root):
     return {"work": open_, "ready": ready}
 
 
-def cloud_cycle(local, store, *, refresh=True, anchor=None):
+def cloud_cycle(local, store, *, refresh=True, anchor=None, minutes_topics=None):
     restored = restore(local, store)
     receipts = local_receipts(local, store)
     database, production, sources, queue = locations(local)
     gathered = None
-    if refresh:
+    if minutes_topics is not None:
+        queue = local / "publishing" / "suginami-minutes-topics.json"
+        try:
+            document = read_json(minutes_topics)
+            topics = verified_topics(document)
+            if topics:
+                write_json(local / "editorial" / "suginami-minutes-topics.json", document)
+            gathered = {"source_mode": MODE, "verified_candidates": len(topics)}
+        except (OSError, ValueError, KeyError, AttributeError, TypeError):
+            topics = []
+            gathered = {"source_mode": MODE, "status": "source_unavailable"}
+        write_json(queue, {"topics": topics})
+    elif refresh:
         try:
             gathered = discover(sources, queue)
         except (OSError, ValueError, ImportError) as error:
@@ -192,13 +205,59 @@ def finish_candidate(local, plan_id, producer, font, engine):
         return result
 
 
+
+def minutes_candidate(local, plan_id, script, producer, font, engine):
+    from make_video import check_audio
+
+    database, production, _, _ = locations(local)
+    instruction = read_json(script)
+    evidence = instruction["evidence"]
+    urls = evidence_sources(evidence)
+    authored = instruction["scenes"]
+    kinds = [scene["kind"] for scene in authored]
+    if (kinds[:2] != ["hook", "question"] or kinds[-1] != "answer"
+            or "explanation" not in kinds or any(kind != "explanation" for kind in kinds[2:-1])):
+        raise ValueError("冒頭、質問、解説、答弁の順に構成してください")
+    target = local / "editorial" / plan_id
+    with ledger(database) as db:
+        plan = selected_plan(db, plan_id)
+        if urls != plan["sources"] or evidence["agenda_heading"].strip() != plan["title"]:
+            raise ValueError("台本の出典・議題を登録済み計画と揃えてください")
+        voice = narration_settings(production, plan["experiment_id"], engine)
+        write_json(target / "minutes-script.json", instruction)
+        scenes = []
+        for index, authored_scene in enumerate(authored):
+            audio_path = target / f"narration-{index}.wav"
+            speech = text_field(authored_scene, "audio")
+            narration(speech, audio_path, engine)
+            scene = {"kind": authored_scene["kind"], "title": text_field(authored_scene, "title"),
+                     "narration": audio_path.name, "narration_text": speech}
+            if scene["kind"] == "hook":
+                scene["motif"] = authored_scene.get("motif", "document")
+            else:
+                scene["diagram"] = authored_scene["diagram"]
+            duration = min(check_audio(audio_path), 3 if scene["kind"] == "hook" else 4)
+            scene["subtitles"] = [{"text": text_field(authored_scene, "caption"), "start_s": 0, "end_s": duration}]
+            scenes.append(scene)
+        base = {"title": text_field(instruction, "title"), "source_mode": MODE, "source_evidence": evidence,
+                "scenes": scenes, "narration_voice": voice,
+                "music_and_map_credits": voice.get("credit", "AIによる合成ナレーションを使用")}
+        path = target / "minutes-render-input.json"
+        write_json(path, base)
+        result = render(db, plan_id, path, production, producer, font)
+        work_orders(db, production)
+    return result
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--local", type=Path, default=Path("local"))
     cli.add_argument("--secret-stdin", action="store_true")
     commands = cli.add_subparsers(dest="action", required=True)
     tick = commands.add_parser("cycle")
-    tick.add_argument("--skip-discovery", action="store_true")
+    source_mode = tick.add_mutually_exclusive_group()
+    source_mode.add_argument("--skip-discovery", action="store_true")
+    source_mode.add_argument("--minutes-topics", type=Path, help="通告と公式会議録を照合した議題JSON")
     tick.add_argument("--anchor", type=date.fromisoformat)
     commands.add_parser("orders")
     source = commands.add_parser("gather")
@@ -211,6 +270,12 @@ def main():
     video.add_argument("--producer", required=True)
     video.add_argument("--font", type=Path)
     video.add_argument("--voice-engine", choices=("gemini", "openjtalk"), default="gemini")
+    minutes = commands.add_parser("render-minutes")
+    minutes.add_argument("plan_id")
+    minutes.add_argument("script", type=Path)
+    minutes.add_argument("--producer", required=True)
+    minutes.add_argument("--font", type=Path)
+    minutes.add_argument("--voice-engine", choices=("gemini", "openjtalk"), default="gemini")
     checked = commands.add_parser("review")
     checked.add_argument("plan_id")
     checked.add_argument("report", type=Path)
@@ -220,7 +285,8 @@ def main():
     try:
         if args.action == "cycle":
             secret = sys.stdin.readline().rstrip("\r\n") if args.secret_stdin else os.environ.get("SUGINAMI_SITES_SERVICE_TOKEN")
-            outcome = cloud_cycle(local, Storage(secret), refresh=not args.skip_discovery, anchor=args.anchor)
+            outcome = cloud_cycle(local, Storage(secret), refresh=not args.skip_discovery,
+                                  anchor=args.anchor, minutes_topics=args.minutes_topics)
         elif args.action == "gather":
             outcome = gather_plan(local, args.plan_id)
         elif args.action == "prepare":
@@ -229,6 +295,10 @@ def main():
             if not args.producer.strip():
                 raise ValueError("固有の制作セッションIDを指定してください")
             outcome = finish_candidate(local, args.plan_id, args.producer.strip(), args.font, args.voice_engine)
+        elif args.action == "render-minutes":
+            if not args.producer.strip():
+                raise ValueError("固有の制作セッションIDを指定してください")
+            outcome = minutes_candidate(local, args.plan_id, args.script, args.producer.strip(), args.font, args.voice_engine)
         else:
             with ledger(database) as db:
                 if args.action == "review":

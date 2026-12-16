@@ -123,11 +123,13 @@ def explanation(draw, scene, t, duration, path):
 
 
 def frame(scene, t, duration, path):
-    image = Image.new("RGBA", SIZE, WHITE if scene["kind"] == "explanation" else (0, 0, 0, 0))
+    is_diagram = "diagram" in scene and "clip" not in scene
+    fill = WHITE if is_diagram or (scene["kind"] == "hook" and "opening_video" not in scene) else (0, 0, 0, 0)
+    image = Image.new("RGBA", SIZE, fill)
     draw = ImageDraw.Draw(image)
     if scene["kind"] == "hook":
         opening(draw, scene, t, path)
-    elif scene["kind"] == "explanation":
+    elif is_diagram:
         explanation(draw, scene, t, duration, path)
     subtitle = next((row["text"] for row in scene["subtitles"] if row["start_s"] <= t < row["end_s"]), None)
     if subtitle:

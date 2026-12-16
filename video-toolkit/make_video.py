@@ -11,6 +11,7 @@ import tempfile
 
 from render import assemble, media_info
 from video_art import ICONS, SIZE, frame
+from suginami_minutes import MODE
 
 ROOT = Path(__file__).resolve().parent
 OPENING = ROOT / ".claude/skills/council-video-design/references/setagaya-opening/setagaya-opening-base.mp4"
@@ -88,15 +89,19 @@ def load_plan(path, output):
     plan = read_json(path)
     if not plan["title"].strip():
         raise ValueError("動画のタイトルを指定してください")
-    cut_file = resolve(path.parent, plan["cuts"])
-    cuts = read_json(cut_file)
-    if cuts.get("status") != "verified_clips":
-        raise ValueError("質問と答弁を録画と照合し、editorial.py finish で cuts.json を更新してください")
-    clips = {clip["id"]: clip for clip in cuts["scenes"]}
-    if len(clips) != len(cuts["scenes"]):
-        raise ValueError("cuts.json の区間IDが重複しています")
+    minutes_mode = plan.get("source_mode") == MODE
+    if not minutes_mode:
+        cut_file = resolve(path.parent, plan["cuts"])
+        cuts = read_json(cut_file)
+        if cuts.get("status") != "verified_clips":
+            raise ValueError("質問と答弁を録画と照合し、editorial.py finish で cuts.json を更新してください")
+        clips = {clip["id"]: clip for clip in cuts["scenes"]}
+        if len(clips) != len(cuts["scenes"]):
+            raise ValueError("cuts.json の区間IDが重複しています")
     scenes = plan["scenes"]
-    opening = resolve(path.parent, plan["opening_video"]) if plan.get("opening_video") else OPENING
+    opening = None if minutes_mode else (
+        resolve(path.parent, plan["opening_video"]) if plan.get("opening_video") else OPENING
+    )
     style = plan.get("caption_style", {})
     supported = {"hook_caption_scale": (100, 110), "body_caption_scale": (100, 110),
                  "hook_caption_color": ("white", "yellow")}
@@ -106,11 +111,11 @@ def load_plan(path, output):
     if (kinds[:2] != ["hook", "question"] or kinds[-1] != "answer"
             or "explanation" not in kinds
             or any(kind not in {"explanation", "answer"} for kind in kinds[2:])):
-        raise ValueError("冒頭、質問、解説、答弁の順にし、答弁の原音で終えてください")
+        raise ValueError("冒頭、質問、解説、答弁の順に構成してください")
 
     for scene in scenes:
         kind = scene["kind"]
-        if kind in {"question", "answer"}:
+        if not minutes_mode and kind in {"question", "answer"}:
             clip = clips[scene["clip_id"]].copy()
             if clip["role"] != kind:
                 raise ValueError(f"場面と原音区間の役割が一致しません（{clip['id']}）")
@@ -135,7 +140,8 @@ def load_plan(path, output):
             scene["frames"] = max(5 * FPS, frames) if kind == "hook" else frames
             if kind == "hook":
                 scene["title"] = scene.get("title") or plan["title"]
-                scene["opening_video"] = opening
+                if opening:
+                    scene["opening_video"] = opening
                 scene["council_label"] = plan.get("council_label", "世田谷区議会")
                 if scene.get("motif", "building") not in ICONS:
                     raise ValueError("冒頭の motif を確認してください")
@@ -164,8 +170,9 @@ def load_plan(path, output):
 def encode_scene(scene, index, folder, font):
     kind, count = scene["kind"], scene["frames"]
     duration = count / FPS
-    background = scene["opening_video"] if kind == "hook" else None
-    if kind in {"question", "answer"}:
+    opening = scene.get("opening_video") if kind == "hook" else None
+    background = opening
+    if "clip" in scene:
         clip_file = folder / f"cut-{index}.json"
         clip_file.write_text(json.dumps({"scenes": [scene["clip"]]}), encoding="utf-8")
         background = folder / f"clip-{index}.mp4"
@@ -174,16 +181,16 @@ def encode_scene(scene, index, folder, font):
     else:
         audio_input = scene["audio_path"]
     args = FFMPEG + ["-i", str(audio_input)]
-    if kind == "hook":
-        args += ["-i", str(background)]
-    art_index = 2 if kind == "hook" else 1
+    if opening:
+        args += ["-i", str(opening)]
+    art_index = 2 if opening else 1
     args += ["-f", "rawvideo", "-pixel_format", "rgba", "-video_size", f"{SIZE[0]}x{SIZE[1]}",
              "-framerate", str(FPS), "-i", "pipe:0", "-filter_complex_threads", "2"]
 
     layers = f"[{art_index}:v]scale=1080:1920:flags=lanczos,setsar=1"
     if background:
-        index_bg = 1 if kind == "hook" else 0
-        sizing = "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1," if kind == "hook" else ""
+        index_bg = 1 if opening else 0
+        sizing = "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1," if opening else ""
         graph = (
             f"[{index_bg}:v]{sizing}fps=30,tpad=stop_mode=clone:stop_duration={duration:.6f}[background];"
             f"{layers}[art];[background][art]overlay=shortest=1"

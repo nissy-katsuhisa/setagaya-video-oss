@@ -51,7 +51,7 @@ python video-toolkit/instagram_loop.py cycle --d1-api
 python video-toolkit/instagram_loop.py instructions 実験ID
 ```
 
-事前に `local/publishing/suginami-topics.json` に、[杉並区議会の会議録](https://suginami.gijiroku.com/voices/voices/g08v_search.asp) と [公式録画](https://suginami.gijiroku.com/voices/g07_Video_Search.asp) で照合した候補を用意する。次回分も含めて、未使用の異なる議題が2件以上必要。候補順に採用する。各 `topic_id` には `editorial.py prepare --ward suginami` が生成した質問 ID を使う。
+従来の録画付き制作を再現する場合は `local/publishing/suginami-topics.json` に、[杉並区議会の会議録](https://suginami.gijiroku.com/voices/voices/g08v_search.asp) と [公式録画](https://suginami.gijiroku.com/voices/g07_Video_Search.asp) で照合した候補を用意する。次回分も含めて、未使用の異なる議題が2件以上必要。候補順に採用する。各 `topic_id` には `editorial.py prepare --ward suginami` が生成した質問 ID を使う。
 
 ```json
 {"topics":[{"topic_id":"照合した質問ID","title":"議題名","sources":["該当する公式会議録URL","該当する公式録画URL"]}]}
@@ -124,19 +124,25 @@ mountReelCalendar(document.getElementById("reel-calendar"), data.hypotheses);
 
 毎日09:30（日本時間）の Codex Cloud タスクで制作と評価を行う。完成物を保存した時点で、同じタスクの中から独立審査をサブエージェントに依頼する。
 
-1. 新しい作業領域でリポジトリの `main` を開き、`python -m pip install -r video-toolkit/requirements-collect.txt -r video-toolkit/requirements.txt` で既存制作キットの依存関係を用意する。
-2. `python video-toolkit/instagram_run.py --secret-stdin cycle --anchor YYYY-MM-DD` を実行する。共有状態の復元、公開結果の受け取り、杉並区議会の公式録画一覧からの議題候補補充、D1 同期、評価、2日おきの仮説登録と2本分の制作指示の発行、Sites への書き戻しまでを実行する。初回の `--anchor` を以降も保持する。比較対象が2本未満でも制作指示を出す。仮説を登録した実行で、そのまま2本の素材確認と制作に進む。
-3. `work` の `produce` だけを制作する。`python video-toolkit/instagram_run.py gather 計画ID` で、その議題の公式録画を保存する。公式会議録や録画から、同じ論点について質問・答弁それぞれの発言者、正確な開始・終了秒、引用箇所を確認し、既存の照合形式に各発言の `quote` を加えた `evidence.json` を作る。引用や時刻を確認できない場合は根拠が揃うまで制作を待つ。
-4. `python video-toolkit/instagram_run.py prepare 計画ID local/…/evidence.json` が出力する構成指示とスキーマから、同じフォルダーに `result.json` を作る。画面の字幕は短くし、公式の決定と検討中の説明を区別する。`python video-toolkit/instagram_run.py render 計画ID --producer 制作実行ID` で既存の日本語TTSとレンダラーを使い、当該実験の変更を映像に適用する。共通の冒頭素材を `local/assets/suginami-opening.mp4` で再利用する。
-5. 完成した候補に対して `review-request.json` が作られたら、制作実行で `instagram_cloud.py --secret-stdin save` を実行する。失敗した議題についても照合途中の資料を同じ方法で保存し、次回に再開できるようにする。
+1. 新しい作業領域でリポジトリの `main` を開き、`python -m pip install -r video-toolkit/requirements-collect.txt -r video-toolkit/requirements.txt` で依存関係を用意する。
+2. [杉並区議会の一般質問通告](https://www.city.suginami.tokyo.jp/kugikai/kaigi/daihyouippan/index.html) から候補を選ぶ。[本会議の会議録](https://suginami.gijiroku.com/voices/voices/g08v_viewh.asp) で同じ会議日・質問者・議題を探し、区の答弁まで照合する。会議録がまだ出ていない議題は保留し、会議録がある回から異なる未使用の議題を探す。会議録の発言ごとのリンクには `FINO` と `HUID` を含める。以前の計画や公開済みの議題と重複しないことも確認する。
+3. 下記形式の候補JSONを共有対象の `local/` の外に置き、`python video-toolkit/instagram_run.py --secret-stdin cycle --anchor YYYY-MM-DD --minutes-topics 候補JSON` を実行する。共有状態の復元、本番D1の同期、評価、起点に基づく2日おきの制作計画を処理する。確認済み候補が不足している日は `{"topics":[]}` または確認済みの候補だけを渡す。枠を重複登録せず、計測の同期と評価は行う。
+4. 日付が当日以降で、一般質問通告と会議録の質問・答弁が登録された `work` の `produce` を処理する。各計画の議題名・発言者・会議日に沿って、会議録から確認できた内容で台本を作る。出典と台本のJSONを用意し、`python video-toolkit/instagram_run.py render-minutes 計画ID 台本JSON --producer 制作実行ID` を実行する。質問と答弁は合成ナレーションと新規に描画した図解で表現する。両方に同じ実験条件と音声設定を適用する。
+5. 完成した動画は `review-request.json` とともに `instagram_cloud.py --secret-stdin save` で非公開R2へ保存する。引用確定前なら確認メモと出典の候補を保存する。
 
-既存の Gemini ナレーションを使えない場合は、Cloud 内で `python -m pip install --only-binary=:all: pyopenjtalk-plus==0.4.1.post10` を実行し、実験の最初の動画から `render ... --voice-engine openjtalk` を両方に指定できる。音声設定は実験IDごとに固定する。Open JTalk の音声クレジットは MP4 と投稿引き継ぎJSONに入るので、既存投稿フローで投稿文にも反映する。
+### 出典・台本JSON
+
+候補JSONの `topics` 配列には、該当定例会の一般質問通告URL（`notice_url`）、会議日（`meeting_date`）、質問者（`questioner`）、通告の議題名（`agenda_heading`）、会議録の質問・答弁（`question`、`answer`）を入れる。質問と答弁にはそれぞれ発言の直リンク `url`、発言者 `speaker`、本文から抜いた短い原文 `quote` を記録する。質問者の文字表記は両資料を照合したうえで揃える。
+
+台本JSONは `title`、採用した候補と同じ `evidence`、`scenes` を持つ。場面は `hook`、`question`、1つ以上の `explanation`、`answer` の順。各場面の `kind`、`title`、`audio`（読み上げ文）、`caption`（短い字幕）を記録し、冒頭以外には `diagram` を1〜3項目入れる。図解項目は短い `label` と `icon`（`road`、`person`、`tray`、`building`、`coin`、`document`）を指定する。冒頭には任意で同じ値の `motif` を指定できる。議員の問題提起、区の説明、未決定の事項は明確に区別する。完成時に通告と会議録のURLが投稿文案へ入る。
+
+既存の Gemini ナレーションを使えない場合は、Cloud 内で `python -m pip install --only-binary=:all: pyopenjtalk-plus==0.4.1.post10` を実行し、実験の最初の動画から `render-minutes ... --voice-engine openjtalk` を両方に指定できる。ナレーションエンジンの利用可否は制作前に確認する。音声設定は実験IDごとに固定し、使用した音声のクレジットを投稿文に含める。
 
 ## 独立審査と公開
 
-1. 制作担当は `review-request.json` と完成ファイルを非公開 R2 に保存する。前回から残っている審査待ちのうち、投稿計画日が当日以降の完成品も対象にする。
-2. 制作の会話履歴を継承しないサブエージェントに、審査依頼、公式資料と録画、完成 MP4 のパスを渡す。サブエージェントは公式資料との整合、適用した変更、映像・音声・字幕、出典と権利を独立に確認し、素材の SHA-256 を含む審査 JSON を返す。
-3. 制作担当は結果を受け取り、`python video-toolkit/instagram_run.py review 計画ID local/…/review.json` で審査を記録する。合格した版には `publication-handoff.json` が発行される。`instagram_cloud.py --secret-stdin save` で共有し、合格を条件に投稿工程へ引き渡す。審査結果待ちの版は審査待ちとして保存する。
+1. 制作担当は `review-request.json` と完成ファイルを非公開R2に保存する。前回から残っている審査待ちのうち、投稿計画日が当日以降で一般質問通告と公式会議録の出典がそろった完成品も対象にする。
+2. 制作の会話履歴を継承しないサブエージェントに、一般質問通告と会議録の質問・答弁の直リンク、審査依頼、完成MP4のパスを渡す。審査担当は資料を自分で開き、通告との議題・質問者・会議日の一致、会議録との質問・答弁の意味や条件の一致、制作条件、再生、音声・字幕、出典と権利を確認する。
+3. 審査結果は `reviewer`、`plan_sha256`、`video_sha256`、`checks.official_facts`、`checks.treatment`、`checks.playback`、`notes` に加え、`checks.question_notice` と `checks.official_minutes` を真偽値で記録する。制作担当は `python video-toolkit/instagram_run.py review 計画ID local/…/review.json` で版を照合して記録する。両資料を含む確認がすべて通った版に `publication-handoff.json` が発行される。 `instagram_cloud.py --secret-stdin save` で非公開R2に引き渡す。
 
 18:00（日本時間）のタスクで `python video-toolkit/instagram_publish.py --from-date YYYY-MM-DD` を実行する。Sites のサービス認証は標準入力の1行で、Meta のアクセスは `INSTAGRAM_PUBLISH_ACCESS_TOKEN` で渡す。`--from-date` を省略すると Meta の接続と投稿権限の照会になる。投稿用の MP4 は審査前に5,800,000バイト以内に書き出す。公開タスクは、当日の審査済み動画と投稿文を照合して最大1本を AI 情報ラベル付きで公開し、Meta で確認した投稿 ID を非公開 R2 に記録する。投稿の実行記録があるときは公開一覧を照合し、同日の再送を止める。
 
