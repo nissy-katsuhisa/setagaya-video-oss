@@ -11,7 +11,7 @@ from unittest.mock import patch
 from instagram_d1 import D1, observations
 from instagram_ledger import baseline, bind, evaluate, ledger, sync
 from instagram_loop import parser, run, state_report
-from instagram_planning import instructions, register
+from instagram_planning import InvalidHypothesis, instructions, register
 from instagram_production import apply_treatment, review, sha256
 from instagram_sites import SITE, export_sites
 
@@ -173,6 +173,34 @@ class ImprovementLoop(unittest.TestCase):
         self.assertEqual(self.register()["status"], "already_registered")
         self.assertEqual(self.register(NOW + DAY)["status"], "not_due")
         self.assertEqual(self.count("plans"), 2)
+
+    def test_cloud_hypothesis_waits_for_model_and_registers_a_new_caption_value(self):
+        def propose(**options):
+            return register(self.db, NOW, self.topics, self.references, require_proposal=True, **options)
+
+        waiting = propose()
+        self.assertEqual(waiting["status"], "waiting_for_hypothesis")
+        self.assertEqual(len(waiting["context"]["topics"]), 2)
+        self.assertEqual(self.count("experiments"), 0)
+        proposal = {"cycle_date": waiting["date"], "metric": waiting["context"]["metric"],
+                    "hypothesis": "大きい冒頭字幕で離脱率が下がる。",
+                    "rationale": "短い表示時間に読み始めやすくする。",
+                    "change": {"kind": "caption", "variable": "hook_caption_scale", "label": "冒頭字幕サイズ",
+                               "from": "100%", "to": "300%"}}
+        with self.assertRaises(InvalidHypothesis):
+            propose(proposal=proposal)
+        self.assertEqual(self.count("experiments"), 0)
+        proposal["change"]["to"] = "115%"
+        created = propose(proposal=proposal)
+        self.assertEqual(created["rationale"]["change_reason"], proposal["rationale"])
+        plans = instructions(self.db, created["experiment_id"])
+        self.assertEqual([apply_treatment({}, plan)["caption_style"] for plan in plans],
+                         [{"hook_caption_scale": 115}] * 2)
+        self.assertEqual(propose(proposal=proposal)["status"], "already_registered")
+        self.assertEqual(self.count("plans"), 2)
+        self.db.execute("UPDATE plans SET planned_date='2026-12-08' WHERE slot=2")
+        next_cycle = register(self.db, NOW + 2 * DAY, self.topics, self.references, require_proposal=True)
+        self.assertEqual(next_cycle, {"status": "slot_reserved", "dates": ["2026-12-08"]})
 
     def test_legacy_cycle_keeps_its_existing_publication_dates(self):
         self.register()

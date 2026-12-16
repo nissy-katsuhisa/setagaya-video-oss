@@ -11,7 +11,7 @@ from urllib.error import URLError
 
 from instagram_d1 import D1, observations, schema
 from instagram_ledger import baseline, bind, evaluate, ledger, sync
-from instagram_planning import TopicsUnavailable, instructions, read_json, register
+from instagram_planning import InvalidHypothesis, TopicsUnavailable, instructions, read_json, register
 from instagram_production import render, review, sha256, write_json
 from instagram_sites import export_sites
 
@@ -132,9 +132,13 @@ def run(db, args, now):
         outcomes = evaluate(db, now)
         result = {"sync": synced, "publication_receipts_pending": pending, "evaluated": len(outcomes)}
         try:
-            result["planning"] = register(db, now, args.topics, args.references, args.anchor)
+            result["planning"] = register(db, now, args.topics, args.references, args.anchor,
+                                          proposal=getattr(args, "hypothesis", None),
+                                          require_proposal=getattr(args, "require_hypothesis", False))
         except TopicsUnavailable as error:
             result["planning"] = {"status": "waiting_for_topics", "reason": str(error)}
+        except InvalidHypothesis as error:
+            result["planning"] = {"status": "invalid_hypothesis", "reason": str(error)}
         result["open_plans"] = [dict(row) for row in db.execute(
             "SELECT id, experiment_id, status FROM plans WHERE status IN ('production', 'review') ORDER BY planned_date")]
         if args.site_checkout:

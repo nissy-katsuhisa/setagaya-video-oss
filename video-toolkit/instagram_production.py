@@ -10,6 +10,7 @@ import tempfile
 from editorial import official_url
 from instagram_ledger import encode, transaction
 from instagram_planning import CHANGES, read_json
+from instagram_treatment import caption_value, proposed_change, script_evidence
 from instagram_video import fit_upload_size
 from suginami_minutes import MODE, evidence_sources
 
@@ -68,12 +69,19 @@ def selected_plan(db, plan_id):
 def apply_treatment(plan, instructions):
     change = instructions["change"]
     key = change["variable"]
-    before, after, _ = CHANGES[key]
-    if (change["from"], change["to"]) != (before, after):
-        raise ValueError("計画の字幕変更を確認してください")
-    value = int(after.rstrip("%")) if key.endswith("_scale") else after
-    return plan | {"council_label": "杉並区議会", "caption_style": {key: value},
-                   "instagram_experiment": instructions}
+    treated = plan | {"council_label": "杉並区議会", "caption_style": {},
+                      "instagram_experiment": instructions}
+    if "kind" not in change:
+        before, after, _ = CHANGES[key]
+        if (change["from"], change["to"]) != (before, after):
+            raise ValueError("計画の字幕変更を確認してください")
+    else:
+        change = proposed_change(change)
+        if change["kind"] == "script":
+            if plan.get("source_mode") != MODE:
+                raise ValueError("台本の実験には会議録方式を使用してください")
+            return treated | {"treatment_evidence": script_evidence(plan, change)}
+    return treated | {"caption_style": {key: caption_value(key, change["to"])}}
 
 
 def render(db, plan_id, input_path, root, producer, font=None):

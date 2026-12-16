@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 
 from render import assemble, media_info
+from instagram_treatment import valid_caption_style
 from video_art import ICONS, SIZE, frame
 from suginami_minutes import MODE
 
@@ -103,9 +104,7 @@ def load_plan(path, output):
         resolve(path.parent, plan["opening_video"]) if plan.get("opening_video") else OPENING
     )
     style = plan.get("caption_style", {})
-    supported = {"hook_caption_scale": (100, 110), "body_caption_scale": (100, 110),
-                 "hook_caption_color": ("white", "yellow")}
-    if any(key not in supported or value not in supported[key] for key, value in style.items()):
+    if not isinstance(style, dict) or any(not valid_caption_style(key, value) for key, value in style.items()):
         raise ValueError("caption_style の設定を確認してください")
     kinds = [scene["kind"] for scene in scenes]
     if (kinds[:2] != ["hook", "question"] or kinds[-1] != "answer"
@@ -155,14 +154,17 @@ def load_plan(path, output):
         if scene["frames"] < 2:
             raise ValueError("場面が短すぎます")
         check_subtitles(scene, scene["frames"] / FPS)
-        scale_key = "hook_caption_scale" if kind == "hook" else "body_caption_scale"
-        scene["subtitle_size"] = round(26 * style.get(scale_key, 100) / 100)
+        prefix = "hook_caption_" if kind == "hook" else "body_caption_"
+        scene["subtitle_size"] = round(26 * style.get(prefix + "scale", 100) / 100)
         if kind == "hook":
-            scene["subtitle_color"] = style.get("hook_caption_color", "white")
+            scene["subtitle_color"] = "white"
+        for setting in ("color", "position"):
+            if prefix + setting in style:
+                scene["subtitle_" + setting] = style[prefix + setting]
     if any(key.startswith("hook_caption_") for key in style) and not any(
             row["start_s"] < 3 for row in scenes[0]["subtitles"]):
         raise ValueError("冒頭3秒以内に冒頭字幕を指定してください")
-    if "body_caption_scale" in style and not any(scene["subtitles"] for scene in scenes[1:]):
+    if any(key.startswith("body_caption_") for key in style) and not any(scene["subtitles"] for scene in scenes[1:]):
         raise ValueError("本文字幕の変更には本文中の字幕が必要です")
     return plan
 
