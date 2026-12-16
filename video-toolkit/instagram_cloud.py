@@ -18,6 +18,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from instagram_d1 import ACCOUNT, reel_url
 from instagram_sites import cards
 from instagram_production import approved_video_plan, posting_caption, write_json
+from instagram_treatment import CAPTION_NAMES
 
 ORIGIN = "https://suginami-reels-insights.nissy-fortst.chatgpt.site"
 ROOTS = ("publishing", "editorial", "collection", "reel-analysis", "assets")
@@ -174,9 +175,7 @@ def marker(root):
 
 
 def discord_ready(db, root, indexed):
-    names = {"hook_caption_scale": "冒頭字幕サイズ", "hook_caption_color": "冒頭字幕の色",
-             "body_caption_scale": "本文字幕サイズ"}
-    colors = {"white": "白", "yellow": "黄"}
+    values = {"white": "白", "yellow": "黄", "cyan": "水色", "top": "上", "bottom": "下"}
     query = """SELECT p.id, p.title, p.planned_date, p.sources_json, p.artifact_json,
                       e.change_json, e.hypothesis, post.platform_post_id AS instagram_post_id,
                       post.published_at, post.title AS published_caption
@@ -200,10 +199,11 @@ def discord_ready(db, root, indexed):
         caption = row["published_caption"] if confirmed_caption else posting_caption(
             approved, title, sources, artifact.get("credits", ""))
         change = json.loads(row["change_json"])
-        before, after = (colors.get(change[value], change[value]) for value in ("from", "to"))
+        before, after = (values.get(change[key], change[key]) for key in ("from", "to"))
+        label = change.get("label") or CAPTION_NAMES.get(change["variable"], change["variable"])
         notice = {"plan_id": row["id"], "title": title, "summary": summary[:1000],
                   "planned_date": row["planned_date"], "sources": sources,
-                  "change": f"{names[change['variable']]} {before} → {after}",
+                  "change": f"{label} {before} → {after}",
                   "caption": caption, "caption_is_published": confirmed_caption, "hypothesis": row["hypothesis"],
                   "published_at": row["published_at"], "instagram_post_id": row["instagram_post_id"]}
         video = indexed.get(f"publishing/experiments/{row['id']}/final.mp4")

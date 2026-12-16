@@ -48,14 +48,22 @@ class MinutesFlow(unittest.TestCase):
             queue = local / "topics.json"
             write_json(queue, {"topics": topics})
             with ledger(database) as db:
-                experiment = register(db, datetime(2026, 12, 18, 9, 30, tzinfo=JST), queue, local/"references")
+                now = datetime(2026, 12, 18, 9, 30, tzinfo=JST)
+                experiment = register(db, now, queue, local/"references", proposal={
+                    "cycle_date": "2026-12-18", "metric": "hook_skip_rate",
+                    "hypothesis": "問いかけで冒頭の離脱率が下がる。",
+                    "rationale": "リンク先の答弁への関心を促す。",
+                    "change": {"kind": "script", "variable": "hook_question", "label": "冒頭字幕の文型",
+                               "from": "議題名", "to": "疑問文", "scene": "hook", "field": "caption",
+                               "instruction": "冒頭字幕を疑問文にする。"},
+                })
                 plan = instructions(db, experiment["experiment_id"])[0]
             plan_id = plan["plan_id"]
             script = local / "script.json"
             scenes = [{"kind": kind, "title": title, "audio": title, "caption": title,
                        "diagram": [{"icon": "person", "label": title}]}
                       for kind, title in zip(("hook", "question", "explanation", "answer"),
-                                             ("杉並区", "議員の質問", "説明", "区の答弁"))]
+                                             ("どこで相談できる？", "議員の質問", "説明", "区の答弁"))]
             write_json(script, {"title": "子育て相談", "evidence": primary, "scenes": scenes})
             with patch("instagram_run.narration", short_audio):
                 artifact = minutes_candidate(local, plan_id, script, "production", None, "gemini")
@@ -64,6 +72,10 @@ class MinutesFlow(unittest.TestCase):
             saved = json.loads((folder/"video-plan.json").read_text())
             self.assertNotIn("cuts", saved)
             self.assertEqual(saved["source_evidence"]["answer"], primary["answer"])
+            self.assertEqual(saved["treatment_evidence"],
+                             {"scene": "hook", "field": "caption",
+                              "applied": [{"scene_index": 0, "value": ["どこで相談できる？"]}]})
+            self.assertEqual(json.loads((folder/"review-request.json").read_text())["change"], experiment["change"])
             self.assertTrue((folder/"final.mp4").stat().st_size)
             self.assertTrue((folder/"review-request.json").is_file())
             checks = dict.fromkeys(("official_facts", "treatment", "playback"), True)

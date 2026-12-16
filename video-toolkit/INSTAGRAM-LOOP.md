@@ -68,7 +68,7 @@ python video-toolkit/instagram_loop.py instructions 実験ID
 }
 ```
 
-サイズ変更を指定する場合は `hook_caption_scale` または `body_caption_scale` と `"value":"110%"` を使う。開始秒に加えて終了秒を記録する場合は `end_s` を入れる。冒頭のサイズ・色は冒頭の焼き付け字幕に、本文のサイズは冒頭以降の焼き付け字幕に適用される。
+従来方式の字幕サイズの観察には `hook_caption_scale` または `body_caption_scale` と `"value":"110%"` を使う。開始秒に加えて終了秒を記録する場合は `end_s` を入れる。Cloudの提案には字幕以外の観察も使える。観察した内容を `observation` に記録し、必要なら `variable` に識別子を付ける。
 
 1. 杉並の公式資料と録画を照合し、既存制作キットの収集フォーマットでローカルに保存する。既存の自動収集 `collect.py` は世田谷区向け。杉並の収集済み素材を渡し、`editorial.py prepare --ward suginami --data local/collection/… --topic … --verified local/… --out local/editorial/…` と `editorial.py finish --out local/editorial/…` を再利用する。
 2. 各計画の `production.json` に沿って構成と音声を用意する。質問・答弁は照合済みの元録画を使い、出典と区間を残す。制作プランの `opening_video` に権利を確認した杉並の冒頭映像、必要な場合は `music_and_map_credits` にクレジットを指定する。日本語の字幕が指定サイズで収まるよう読み返す。
@@ -126,9 +126,36 @@ mountReelCalendar(document.getElementById("reel-calendar"), data.hypotheses);
 
 1. 新しい作業領域でリポジトリの `main` を開き、`python -m pip install -r video-toolkit/requirements-collect.txt -r video-toolkit/requirements.txt` で依存関係を用意する。
 2. [杉並区議会の一般質問通告](https://www.city.suginami.tokyo.jp/kugikai/kaigi/daihyouippan/index.html) から候補を選ぶ。[本会議の会議録](https://suginami.gijiroku.com/voices/voices/g08v_viewh.asp) で同じ会議日・質問者・議題を探し、区の答弁まで照合する。会議録がまだ出ていない議題は保留し、会議録がある回から異なる未使用の議題を探す。会議録の発言ごとのリンクには `FINO` と `HUID` を含める。以前の計画や公開済みの議題と重複しないことも確認する。
-3. 下記形式の候補JSONを共有対象の `local/` の外に置き、`python video-toolkit/instagram_run.py --secret-stdin cycle --anchor YYYY-MM-DD --minutes-topics 候補JSON` を実行する。共有状態の復元、本番D1の同期、評価、起点に基づく2日おきの制作計画を処理する。確認済み候補が不足している日は `{"topics":[]}` または確認済みの候補だけを渡す。枠を重複登録せず、計測の同期と評価は行う。
+3. 下記形式の候補JSONを共有対象の `local/` の外に置き、`python video-toolkit/instagram_run.py --secret-stdin cycle --anchor YYYY-MM-DD --minutes-topics 候補JSON` を実行する。共有状態を復元し、本番D1の同期と評価を行う。新規計画の日に確認済みの未使用候補が2件あれば `cycle.planning.status` は `waiting_for_hypothesis` となり、提案用の `context` を返す。担当モデルは主指標、計測、前回の結果、参考リール、題材を使い、2本に再現できる変更を一つ提案する。同じコマンドに `--hypothesis 提案JSON` を追加して台帳に登録する。登録済みの同日枠はそのまま使う。候補が不足する日は確認済みの候補だけを渡し、既存の制作と評価を続ける。
 4. 日付が当日以降で、一般質問通告と会議録の質問・答弁が登録された `work` の `produce` を処理する。各計画の議題名・発言者・会議日に沿って、会議録から確認できた内容で台本を作る。出典と台本のJSONを用意し、`python video-toolkit/instagram_run.py render-minutes 計画ID 台本JSON --producer 制作実行ID` を実行する。質問と答弁は合成ナレーションと新規に描画した図解で表現する。両方に同じ実験条件と音声設定を適用する。
 5. 完成した動画は `review-request.json` とともに `instagram_cloud.py --secret-stdin save` で非公開R2へ保存する。引用確定前なら確認メモと出典の候補を保存する。
+
+### 仮説提案JSON
+
+担当モデルは `planning.date` を `cycle_date` に、`context.metric` を `metric` に記録し、`hypothesis` に変更と期待する効果、`rationale` にこの変更を選んだ理由を書く。参考リールを根拠に使った場合、`reference` に `context.references` の該当項目をそのまま入れる。参考リールの観察は仮説の根拠として扱い、効果の判定は登録時の主指標と既存の24時間・72時間の比較を使う。
+
+```json
+{
+  "cycle_date": "2026-12-20",
+  "metric": "hook_skip_rate",
+  "hypothesis": "冒頭字幕を疑問文で始めると、最初の3秒の離脱率が下がる。",
+  "rationale": "質問を出すと、その答えが動画にあることを冒頭で伝えられる。",
+  "change": {
+    "kind": "script",
+    "variable": "hook_question",
+    "label": "冒頭字幕の文型",
+    "from": "概要を示す平叙文",
+    "to": "答弁で解決する疑問文",
+    "scene": "hook",
+    "field": "caption",
+    "instruction": "2本とも最初の字幕を一つの疑問文にする。個々の答えは会議録の答弁に沿って示す。"
+  }
+}
+```
+
+`change.kind` が `script` の場合、`scene` は冒頭・質問・解説・答弁のいずれかを英語の場面名で指定する。`field` は `title`、`caption`、`narration`、冒頭なら `motif`、それ以外なら `diagram` から一つ指定する。制作担当は登録された `instruction` を各台本へ反映する。レンダー時は対象場面の実際の値を制作プランの `treatment_evidence` に保存し、独立審査で完成動画に反映されているか照合する。
+
+`caption` の場合は `kind`、`variable`、`label`、`from`、`to` を指定する。`variable` は `hook_caption_` または `body_caption_` と `scale`（`"100%"` から90〜125%の整数）、`color`（`"white"` から `"yellow"` または `"cyan"`）、`position`（`"bottom"` から `"top"`）を組み合わせる。同じ設定を両方にレンダーで適用する。いずれの方式も、提案が不正なら `invalid_hypothesis` の理由に沿って修正し、同じ日の既存登録を優先する。
 
 ### 出典・台本JSON
 

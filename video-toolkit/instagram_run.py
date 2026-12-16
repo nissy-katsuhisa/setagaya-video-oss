@@ -61,7 +61,7 @@ def work_orders(db, root):
     return {"work": open_, "ready": ready}
 
 
-def cloud_cycle(local, store, *, refresh=True, anchor=None, minutes_topics=None):
+def cloud_cycle(local, store, *, refresh=True, anchor=None, minutes_topics=None, hypothesis=None):
     restored = restore(local, store)
     receipts = local_receipts(local, store)
     database, production, sources, queue = locations(local)
@@ -85,7 +85,8 @@ def cloud_cycle(local, store, *, refresh=True, anchor=None, minutes_topics=None)
             gathered = {"status": "source_unavailable", "reason": str(error)}
     args = SimpleNamespace(command="cycle", topics=queue, references=local / "reel-analysis", anchor=anchor,
                            receipts=local / "publishing" / "instagram-publications", d1_api=True,
-                           wrangler_database=None, wrangler_config=None, d1_query=None, site_checkout=None)
+                           wrangler_database=None, wrangler_config=None, d1_query=None, site_checkout=None,
+                           hypothesis=hypothesis, require_hypothesis=minutes_topics is not None)
     with ledger(database) as db:
         outcome = run(db, args, datetime.now(timezone.utc))
         work = work_orders(db, production)
@@ -259,6 +260,7 @@ def main():
     source_mode.add_argument("--skip-discovery", action="store_true")
     source_mode.add_argument("--minutes-topics", type=Path, help="通告と公式会議録を照合した議題JSON")
     tick.add_argument("--anchor", type=date.fromisoformat)
+    tick.add_argument("--hypothesis", type=Path, help="定期タスクを担当するモデルが提案した仮説JSON")
     commands.add_parser("orders")
     source = commands.add_parser("gather")
     source.add_argument("plan_id")
@@ -284,9 +286,12 @@ def main():
     database, production, _, _ = locations(local)
     try:
         if args.action == "cycle":
+            if args.hypothesis and not args.minutes_topics:
+                raise ValueError("--hypothesis は --minutes-topics と一緒に使ってください")
             secret = sys.stdin.readline().rstrip("\r\n") if args.secret_stdin else os.environ.get("SUGINAMI_SITES_SERVICE_TOKEN")
             outcome = cloud_cycle(local, Storage(secret), refresh=not args.skip_discovery,
-                                  anchor=args.anchor, minutes_topics=args.minutes_topics)
+                                  anchor=args.anchor, minutes_topics=args.minutes_topics,
+                                  hypothesis=read_json(args.hypothesis) if args.hypothesis else None)
         elif args.action == "gather":
             outcome = gather_plan(local, args.plan_id)
         elif args.action == "prepare":

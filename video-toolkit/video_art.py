@@ -2,6 +2,7 @@
 from functools import lru_cache
 
 from PIL import Image, ImageDraw, ImageFont
+from instagram_treatment import CAPTION_COLORS
 
 SIZE = (540, 960)
 INK = "#18293f"
@@ -135,6 +136,6 @@ def frame(scene, t, duration, path):
     if subtitle:
         y = 222 if scene.get("subtitle_position") == "top" else 848
         size = scene.get("subtitle_size", 26)
-        color = "#ffe45c" if scene.get("subtitle_color") == "yellow" else WHITE
+        color = CAPTION_COLORS.get(scene.get("subtitle_color"), WHITE)
         panel(draw, (25, y, 515, y+82), subtitle, path, size=size, fill=INK, color=color, exact_size=size != 26)
     return image

@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from instagram_d1 import ACCOUNT, METRICS, reel_url
 from instagram_ledger import JST, MINIMUM, THRESHOLDS, WINDOWS, baseline, encode, iso, transaction
+from instagram_treatment import proposal_text, proposed_change
 
 CYCLE_DAYS = 2
 
@@ -28,11 +29,15 @@ class TopicsUnavailable(ValueError):
     """The production queue needs more checked topics."""
 
 
+class InvalidHypothesis(ValueError):
+    """The submitted proposal needs correction before it can be registered."""
+
+
 def read_json(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
-def references(root: Path):
+def references(root: Path, *, flexible=False):
     candidates = []
     for path in sorted(root.glob("*/analysis.json")):
         report = read_json(path)
@@ -41,7 +46,7 @@ def references(root: Path):
             raise ValueError(f"参考リールのURLを確認してください（{path}）")
         for item in report.get("observations", []):
             variable = item.get("variable")
-            if variable not in CHANGES:
+            if not flexible and variable not in CHANGES:
                 continue
             start = item.get("start_s", item.get("seconds"))
             end = item.get("end_s", start)
@@ -49,7 +54,7 @@ def references(root: Path):
             if (type(start) not in (int, float) or type(end) not in (int, float)
                     or not 0 <= start <= end < float("inf") or not isinstance(note, str) or not note.strip()):
                 raise ValueError(f"参考リールの秒数と観察内容を確認してください（{path}）")
-            if item.get("value", CHANGES[variable][1]) != CHANGES[variable][1]:
+            if not flexible and item.get("value", CHANGES[variable][1]) != CHANGES[variable][1]:
                 continue
             candidates.append({"url": url, "start_s": start, "end_s": end,
                                "observation": note, "variable": variable})
@@ -137,7 +142,24 @@ def topics_for_cycle(db, topics, cycle):
     raise TopicsUnavailable("公式資料を確認できる未使用の議題を2件用意してください")
 
 
-def register(db, now, topics_file, reference_dir, anchor=None):
+def interpret_proposal(proposal, cycle, metric, library):
+    try:
+        if not isinstance(proposal, dict) or proposal.get("cycle_date") != cycle:
+            raise ValueError("仮説に今回の実験日（cycle_date）を指定してください")
+        if proposal.get("metric") != metric:
+            raise ValueError("仮説に今回の主指標を指定してください")
+        change = proposed_change(proposal.get("change"))
+        why = proposal_text(proposal, "rationale", 800)
+        hypothesis = proposal_text(proposal, "hypothesis", 400)
+        reference = proposal.get("reference")
+        if reference is not None and reference not in library:
+            raise ValueError("参考リールは今回の候補にある記録をそのまま指定してください")
+    except ValueError as error:
+        raise InvalidHypothesis(str(error)) from error
+    return change, reference, hypothesis, why
+
+
+def register(db, now, topics_file, reference_dir, anchor=None, *, proposal=None, require_proposal=False):
     date = now.astimezone(JST).date()
     cycle = date.isoformat()
     with transaction(db):
@@ -154,23 +176,42 @@ def register(db, now, topics_file, reference_dir, anchor=None):
             anchor = max(anchor, last_cycle) if anchor else last_cycle
         if anchor and ((date - anchor).days < 0 or (date - anchor).days % CYCLE_DAYS):
             return {"status": "not_due", "date": cycle}
+        flexible = require_proposal or proposal is not None
+        if flexible:
+            reserved = [row[0] for row in db.execute("""
+                SELECT DISTINCT p.planned_date FROM plans p JOIN experiments e ON e.id=p.experiment_id
+                WHERE e.account_username=? AND p.planned_date IN (?, ?) ORDER BY p.planned_date
+            """, (ACCOUNT, cycle, (date + timedelta(days=1)).isoformat()))]
+            if reserved:
+                return {"status": "slot_reserved", "dates": reserved}
         if not topics_file.is_file():
             raise TopicsUnavailable(f"議題の候補ファイルがありません（{topics_file}）")
         topics = topics_for_cycle(db, read_json(topics_file)["topics"], cycle)
-        library = references(reference_dir)
+        library = references(reference_dir, flexible=flexible)
         summary, cohorts = baseline(db, now)
         metric, source, rationale = select_metric(summary, cohorts)
         feedback = previous_feedback(db, now)
-        variable, reference = select_change(db, metric, library, feedback)
-        before, after, label = CHANGES[variable]
-        change = {"variable": variable, "from": before, "to": after}
-        experiment = f"suginami-{cycle}"
         history = cohorts.get((metric, source), [])
-        rationale.update(previous_feedback=feedback, reference_count=len(library),
-                         change_reason="保存済み参考リールの観察" if reference else "既存制作条件から字幕だけを変更")
+        rationale.update(previous_feedback=feedback, reference_count=len(library))
         policy = {"baseline_days": 60, "baseline_max": 6, "baseline_min": MINIMUM, "primary_hours": 24,
                   "windows": WINDOWS, "deadline_basis": "confirmed_instagram_published_at"}
-        hypothesis = f"{label}と、過去の投稿に比べて{GOALS[metric]}と予想する。"
+        if require_proposal and proposal is None:
+            return {"status": "waiting_for_hypothesis", "date": cycle,
+                    "context": {"metric": metric, "source": source, "goal": GOALS[metric],
+                                "threshold": THRESHOLDS[metric], "measurement": rationale,
+                                "baseline": [{key: post.get(key) for key in ("title", "checkpoints")}
+                                             for post in history],
+                                "references": library, "topics": topics, "policy": policy}}
+        if proposal is None:
+            variable, reference = select_change(db, metric, library, feedback)
+            before, after, label = CHANGES[variable]
+            change = {"variable": variable, "from": before, "to": after}
+            hypothesis = f"{label}と、過去の投稿に比べて{GOALS[metric]}と予想する。"
+            why = "保存済み参考リールの観察" if reference else "既存制作条件から字幕だけを変更"
+        else:
+            change, reference, hypothesis, why = interpret_proposal(proposal, cycle, metric, library)
+        rationale["change_reason"] = why
+        experiment = f"suginami-{cycle}"
         db.execute("""
             INSERT INTO experiments VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (experiment, ACCOUNT, cycle, iso(now), metric, source, THRESHOLDS[metric],
