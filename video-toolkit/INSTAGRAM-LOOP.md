@@ -178,7 +178,7 @@ mountReelCalendar(document.getElementById("reel-calendar"), data.hypotheses);
 }
 ```
 
-`change` には `production.json` の `change` をそのまま入れる。投稿文には正式な出典3件、AI音声の明記、権利表記が追加される。審査では `treatment_evidence` の時刻を完成動画と照合する。
+`change` には `production.json` の `change` をそのまま入れる。投稿文案は見出しと要点1〜2文に絞る。公開用の投稿文には会議録名・会議日・質問者、AI音声と必要な権利表記が追加される。一般質問通告と質問・答弁の直リンクは非公開の出典記録と審査に使用する。審査では `treatment_evidence` の時刻を完成動画と照合する。
 
 ### 従来の会議録レンダーを手動で再現する場合
 
