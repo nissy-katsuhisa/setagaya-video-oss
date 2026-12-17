@@ -3,22 +3,27 @@ from argparse import ArgumentParser
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
+from tempfile import TemporaryDirectory
 
-from instagram_production import write_json
-from suginami_reel_v2 import OPUS
+
+OPUS = "claude-opus-5-5"
 
 
 def run(package):
     brief = (package / "opus-brief.md").read_text(encoding="utf-8")
     if not brief.strip():
         raise ValueError("Opusに渡す制作指示が空です")
+    claude = shutil.which("claude")
+    if not claude:
+        raise ValueError("既存のClaude CodeをPATHから確認できません")
     env = os.environ.copy()
     for key in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "SUGINAMI_SITES_SERVICE_TOKEN",
                 "CLOUDFLARE_API_TOKEN", "INSTAGRAM_PUBLISH_ACCESS_TOKEN"):
         env.pop(key, None)
     command = [
-        "claude", "-p", "--model", OPUS, "--output-format", "stream-json", "--verbose",
+        claude, "-p", "--model", OPUS, "--output-format", "stream-json", "--verbose",
         "--safe-mode", "--no-session-persistence", "--no-chrome", "--strict-mcp-config",
         "--disable-slash-commands", "--permission-mode", "acceptEdits",
         "--tools", "Read,Write,Edit,Glob,Grep", "--allowedTools", "Read", "Write", "Edit", "Glob", "Grep",
@@ -35,7 +40,10 @@ def run(package):
                     and completion.get("subtype") == "success" and completion.get("is_error") is False)
     summary = {"requested_model": OPUS, "initialized_model": requested,
                "actual_models": actual, "completed": finished}
-    write_json(package / "opus-model-provenance.json", summary)
+    with TemporaryDirectory(dir=package) as folder:
+        staged = Path(folder) / "opus-model-provenance.json"
+        staged.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        staged.replace(package / staged.name)
     if not finished:
         raise ValueError("Claude Opus 5.5 の正常終了と実応答モデルを確認できません")
     return summary
