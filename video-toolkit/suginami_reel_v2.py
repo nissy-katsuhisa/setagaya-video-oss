@@ -11,10 +11,10 @@ from instagram_planning import read_json
 from instagram_production import plan_lock, record_render, require_unpublished, selected_plan, sha256
 from instagram_video import fit_upload_size
 from suginami_minutes import MODE, evidence_sources, text_field
+from suginami_opus import OPUS
 
 
 STYLE = "suginami-reel-v2"
-OPUS = "claude-opus-5-5"
 VOICE = {"model": "gemini-3.8-flash-tts", "voice": "Charon", "tempo": 1.2}
 AI_CREDIT = "ナレーションにはAI合成音声を使用しています。"
 CHECK_CAPTIONS = Path(__file__).parent / ".claude/skills/suginami-reel-v2/scripts/check_captions.py"

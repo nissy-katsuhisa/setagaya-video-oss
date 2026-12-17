@@ -127,7 +127,7 @@ mountReelCalendar(document.getElementById("reel-calendar"), data.hypotheses);
 1. 新しい作業領域でリポジトリの `main` を開き、`python -m pip install -r video-toolkit/requirements-collect.txt -r video-toolkit/requirements.txt` で依存関係を用意する。
 2. [杉並区議会の一般質問通告](https://www.city.suginami.tokyo.jp/kugikai/kaigi/daihyouippan/index.html) から候補を選ぶ。[本会議の会議録](https://suginami.gijiroku.com/voices/voices/g08v_viewh.asp) で同じ会議日・質問者・議題を探し、区の答弁まで照合する。会議録がまだ出ていない議題は保留し、会議録がある回から異なる未使用の議題を探す。会議録の発言ごとのリンクには `FINO` と `HUID` を含める。以前の計画や公開済みの議題と重複しないことも確認する。
 3. 下記形式の候補JSONを共有対象の `local/` の外に置き、`python video-toolkit/instagram_run.py --secret-stdin cycle --anchor YYYY-MM-DD --minutes-topics 候補JSON` を実行する。共有状態を復元し、本番D1の同期と評価を行う。新規計画の日に確認済みの未使用候補が2件あれば `cycle.planning.status` は `waiting_for_hypothesis` となり、提案用の `context` を返す。担当モデルは主指標、計測、前回の結果、参考リール、題材を使い、2本に再現できる変更を一つ提案する。同じコマンドに `--hypothesis 提案JSON` を追加して台帳に登録する。登録済みの同日枠はそのまま使う。候補が不足する日は確認済みの候補だけを渡し、既存の制作と評価を続ける。
-4. 日付が当日以降で、一般質問通告と会議録の質問・答弁が登録された `work` の `produce` を処理する。新作には学校健診リールと同じ [杉並リールV2](.claude/skills/suginami-reel-v2/SKILL.md) を使う。公式会議録に基づく台本と確定済みのGemini Charon音声を用意し、Claude Opus 5.5で全編のThree.jsシーンを制作する。両方に同じ実験条件と音声設定を適用する。下記のV2引き渡しを使い、審査済みの計画はその版を引き継ぐ。
+4. 日付が当日以降で、一般質問通告と会議録の質問・答弁が登録された `work` の `produce` を処理する。新作には学校健診リールと同じ [杉並リールV2](.claude/skills/suginami-reel-v2/SKILL.md) を使う。公式会議録に基づく台本と確定済みのGemini Charon音声を用意し、WindowsのClaude CodeでClaude Opus 5.5を使って全編のThree.jsシーンを制作する。両方に同じ実験条件と音声設定を適用する。下記のV2引き渡しを使い、審査済みの計画はその版を引き継ぐ。
 5. 完成した動画は `review-request.json` とともに `instagram_cloud.py --secret-stdin save` で非公開R2へ保存する。引用確定前なら確認メモと出典の候補を保存する。
 
 ### 仮説提案JSON
@@ -164,9 +164,9 @@ mountReelCalendar(document.getElementById("reel-calendar"), data.hypotheses);
 ### V2の制作と引き渡し
 
 1. `local/editorial/計画ID/v2/` を非公開の制作フォルダとし、照合済みの候補と同じ形式で `evidence.json` を保存する。議会の映像や原音を使わず、V2スキルに従って表示用・読み上げ用の原稿を別に作る。Geminiの `gemini-3.8-flash-tts`、`Charon`、1.2倍速で音声を確定し、発話時刻を確認する。BGMの権利を確認し、48kHz AACの `mix.m4a` を用意する。
-2. V2スキルのブリーフを `opus-brief.md` に書く。ソースは `scene/` に置き、音声と素材は作業フォルダの相対パスで示す。Claude Codeが利用できる所有者の実行環境で、最新の制作キットから `python video-toolkit/suginami_opus.py 制作フォルダ` を実行する。学校健診と同様にMacを使う場合は、Mac Codexで既存接続を確認し、現在のCodex Cloudに構成されたSSHポータルと検証済みホスト鍵で、対象フォルダだけを非公開で往復転送する。タスクの本文で渡すのは作業パス、接続先、公開ホスト鍵、照合用ハッシュに限る。Cloudで音声を作ってからMacに渡す場合も、シークレットの移動は不要。各計画の実作業と入出力の所在を保存する。
-3. 実際に応答したモデルの記録 `opus-model-provenance.json` と再描画できるコードを残す。Three.jsシーンをChromiumで実測尺まで描画し、1080×1920・30fpsの無音H.264を `silent.mp4` にする。字幕は `captions.ass` に分け、追加書体を使う場合はライセンスの記録とともに `fonts/` に置く。制作フォルダに `narration-display.txt`、`narration-reading.txt`、`post-caption.txt`（本文案）、下記の `package.json` を用意する。
-4. `python video-toolkit/instagram_run.py finish-v2 計画ID --producer 制作実行ID` で字幕を合成し、投稿用サイズに収める。完成動画の全編デコードと字幕の全フレーム検査を通した版だけが、ハッシュ付き審査依頼を発行できる。最終再生とUIの重なりはV2スキルに沿って確認する。認証、Mac接続、Opusの実応答、映像、Charon音声が揃わないときは、揃った資料と失敗した工程を非公開R2へ保存し、同じ条件で再開する。
+2. V2スキルのブリーフを `opus-brief.md` に書く。ソースは `scene/` に置き、音声と素材は作業フォルダの相対パスで示す。各実行でWindows Claudeの接続を先に確認する。直接の接続が提供されていない場合は、Windows Codexを接続・ファイル作業に使い、モデル実行はWindowsにインストール済みのClaude Codeに委ねる。所有者専用作業フォルダで、最新の制作キットから `python video-toolkit/suginami_opus.py 制作フォルダ` を実行する。実際の応答モデルが `claude-opus-5-5` であることを確認する。WindowsのClaude Codeまたは非公開転送が利用できない回は、原因を記録し、既に確認済みのMacのClaude Codeで同じモデルとV2の制作条件を使う。
+3. 現在のCodex Cloudに構成された接続と検証済みホスト鍵で、対象フォルダの入出力だけを非公開で転送する。タスクの本文で渡すのは作業パス、接続先、公開ホスト鍵、照合用ハッシュに限る。Cloudで音声を確定してからWindowsに渡す場合も、シークレットを移す必要はない。実際に応答したモデルの記録 `opus-model-provenance.json` と再描画できるコードを残す。原則としてWindowsのChromiumとFFmpegで実測尺まで描画し、1080×1920・30fpsの無音H.264を `silent.mp4` にする。Windowsでレンダーだけができない場合は、WindowsのClaudeが生成した同じシーンをCloudで描画し、実行先を記録する。
+4. 字幕は `captions.ass` に分け、追加書体を使う場合はライセンスの記録とともに `fonts/` に置く。制作フォルダに `narration-display.txt`、`narration-reading.txt`、`post-caption.txt`（本文案）、下記の `package.json` を用意する。Cloudで `python video-toolkit/instagram_run.py finish-v2 計画ID --producer 制作実行ID` を実行し、字幕を合成して投稿用サイズに収める。完成動画の全編デコードと字幕の全フレーム検査を通した版から、ハッシュ付き審査依頼を発行する。最終再生とUIの重なりはV2スキルに沿って確認する。どの実行先でもOpusの実応答、映像、Charon音声が揃わないときは、揃った資料と失敗した工程を非公開R2へ保存し、同じ条件で再開する。
 
 ```json
 {
