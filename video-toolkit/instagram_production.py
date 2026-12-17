@@ -90,19 +90,24 @@ def require_unpublished(db, plan_id):
         raise ValueError("審査承認済みまたは公開済みの制作物は既存の記録を確認してください")
 
 
+def production_artifact(plan, applied, video, producer):
+    artifact = {"plan": applied.name, "video": video.name, "producer": producer,
+                "plan_sha256": sha256(applied), "video_sha256": sha256(video),
+                "credits": plan.get("music_and_map_credits", "")}
+    if plan.get("source_mode") == MODE:
+        artifact["source_mode"] = MODE
+    if "production_style" in plan:
+        artifact["production_style"] = plan["production_style"]
+    return artifact
+
+
 def record_render(db, plan_id, folder, plan, staged_video, producer):
     applied, video = folder / "video-plan.json", folder / "final.mp4"
     with transaction(db):
         require_unpublished(db, plan_id)
         write_json(applied, plan)
         staged_video.replace(video)
-        artifact = {"plan": applied.name, "video": video.name, "producer": producer,
-                    "plan_sha256": sha256(applied), "video_sha256": sha256(video),
-                    "credits": plan.get("music_and_map_credits", "")}
-        if plan.get("source_mode") == MODE:
-            artifact["source_mode"] = MODE
-        if "production_style" in plan:
-            artifact["production_style"] = plan["production_style"]
+        artifact = production_artifact(plan, applied, video, producer)
         db.execute("UPDATE plans SET status='review', artifact_json=?, review_json=NULL WHERE id=?",
                    (encode(artifact), plan_id))
     return artifact
@@ -172,22 +177,26 @@ def review(db, plan_id, root, report):
         if row["status"] != "review":
             raise ValueError("レビュー待ちの制作物を指定してください")
         artifact = json.loads(row["artifact_json"])
-        reviewer = report.get("reviewer", "")
-        if not reviewer.strip() or reviewer.strip() == artifact["producer"]:
-            raise ValueError("制作者と異なるレビュアーを指定してください")
-        for field in ("plan", "video"):
-            digest = sha256(folder / artifact[field])
-            if digest != artifact[f"{field}_sha256"] or digest != report.get(f"{field}_sha256"):
-                raise ValueError("レビュー対象の版と制作物のSHA-256が一致しません")
-        checks = report.get("checks", {})
-        notes = report.get("notes", "")
-        if any(type(checks.get(key)) is not bool for key in ("official_facts", "treatment", "playback")) or not notes.strip():
-            raise ValueError("事実、変更の反映、再生の各確認と、審査所見を記録してください")
-        required = ("official_facts", "treatment", "playback")
-        if artifact.get("source_mode") == MODE:
-            required += ("question_notice", "official_minutes")
-            if any(type(checks.get(key)) is not bool for key in required):
-                raise ValueError("一般質問通告と公式会議録の両方の確認結果を記録してください")
-        status = "ready" if all(checks[key] for key in required) else "production"
+        status = "ready" if review_passes(artifact, folder, report) else "production"
         db.execute("UPDATE plans SET status=?, review_json=? WHERE id=?", (status, encode(report), plan_id))
     return {"plan_id": plan_id, "status": status}
+
+
+def review_passes(artifact, folder, report):
+    reviewer = report.get("reviewer", "")
+    if not reviewer.strip() or reviewer.strip() == artifact["producer"]:
+        raise ValueError("制作者と異なるレビュアーを指定してください")
+    for field in ("plan", "video"):
+        digest = sha256(folder / artifact[field])
+        if digest != artifact[f"{field}_sha256"] or digest != report.get(f"{field}_sha256"):
+            raise ValueError("レビュー対象の版と制作物のSHA-256が一致しません")
+    checks = report.get("checks", {})
+    notes = report.get("notes", "")
+    if any(type(checks.get(key)) is not bool for key in ("official_facts", "treatment", "playback")) or not notes.strip():
+        raise ValueError("事実、変更の反映、再生の各確認と、審査所見を記録してください")
+    required = ("official_facts", "treatment", "playback")
+    if artifact.get("source_mode") == MODE:
+        required += ("question_notice", "official_minutes")
+        if any(type(checks.get(key)) is not bool for key in required):
+            raise ValueError("一般質問通告と公式会議録の両方の確認結果を記録してください")
+    return all(checks[key] for key in required)

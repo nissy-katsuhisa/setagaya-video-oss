@@ -20,6 +20,7 @@ from instagram_planning import read_json
 from instagram_production import approved_video_plan, plan_lock, posting_caption, render, review, selected_plan, write_json
 from suginami_sources import discover, download
 from suginami_minutes import MODE, evidence_sources, text_field, verified_topics
+from suginami_reel_v2 import approve_replacement, stage_replacement
 from suginami_reel_v2 import finish as finish_v2
 
 
@@ -282,9 +283,11 @@ def main():
     v2 = commands.add_parser("finish-v2", help="杉並リールV2を合成・検査して独立審査に渡す")
     v2.add_argument("plan_id")
     v2.add_argument("--producer", required=True)
+    v2.add_argument("--replace-ready", action="store_true", help="承認済みの既存予約のV2候補を独立審査に渡す")
     checked = commands.add_parser("review")
     checked.add_argument("plan_id")
     checked.add_argument("report", type=Path)
+    checked.add_argument("--replace-ready", metavar="CANDIDATE_SHA256", help="独立審査済みのV2で既存予約を差し替える")
     args = cli.parse_args()
     local = args.local.resolve()
     database, production, _, _ = locations(local)
@@ -314,12 +317,19 @@ def main():
             with ledger(database) as db:
                 selected_plan(db, args.plan_id)
                 package = local / "editorial" / args.plan_id / "v2"
-                result = finish_v2(db, args.plan_id, package, production, args.producer.strip())
-                outcome = result | work_orders(db, production)
+                if args.replace_ready:
+                    outcome = stage_replacement(db, local, args.plan_id, args.producer.strip())
+                else:
+                    result = finish_v2(db, args.plan_id, package, production, args.producer.strip())
+                    outcome = result | work_orders(db, production)
         else:
             with ledger(database) as db:
                 if args.action == "review":
-                    result = review(db, args.plan_id, production, read_json(args.report))
+                    report = read_json(args.report)
+                    if args.replace_ready:
+                        result = approve_replacement(db, local, args.plan_id, args.replace_ready, report)
+                    else:
+                        result = review(db, args.plan_id, production, report)
                     outcome = result | work_orders(db, production)
                 else:
                     outcome = work_orders(db, production)

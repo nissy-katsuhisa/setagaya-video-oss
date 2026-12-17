@@ -180,6 +180,12 @@ mountReelCalendar(document.getElementById("reel-calendar"), data.hypotheses);
 
 `change` には `production.json` の `change` をそのまま入れる。投稿文案は見出しと要点1〜2文に絞る。公開用の投稿文には会議録名・会議日・質問者、AI音声と必要な権利表記が追加される。一般質問通告と質問・答弁の直リンクは非公開の出典記録と審査に使用する。審査では `treatment_evidence` の時刻を完成動画と照合する。
 
+### 審査済みの投稿予約をV2で更新する
+
+既存の未公開リールをV2で作り直す依頼では、確認用の指示がある場合を除き、独立審査に通った最新版を同じ計画ID・公開日・18:00枠に反映する。現在の予約を残した状態で、最新の非公開共有状態を復元し、`python video-toolkit/instagram_run.py finish-v2 計画ID --producer 制作実行ID --replace-ready` で差し替え候補を作る。候補を非公開R2へ保存し、元の予約とは別に完成MP4・投稿文・公式出典を独立審査する。審査票は既存項目と、公開文と公式出典の照合結果 `checks.caption_sources`、審査した公開文の `caption_sha256` を含める。
+
+審査合格後は最新の共有台帳と当日の公開実行記録を再確認し、`python video-toolkit/instagram_run.py review 計画ID 審査票 --replace-ready 候補の計画SHA-256` を実行する。`instagram_cloud.py --secret-stdin save` で保存し、同じ計画日と差し替え版のSHA-256が公開引き渡しに載ったことを読み戻す。元版の承認記録は非公開の候補フォルダに保管する。日付指定の個別予約がある場合は、その独立審査済みリリースと既存公開タスクの該当分岐を対応させて更新する。公開開始後または公開済みの場合は既存の公開記録を照合し、所有者が指定した差し替え処理だけを扱う。
+
 ### 従来の会議録レンダーを手動で再現する場合
 
 台本JSONは `title`、採用した候補と同じ `evidence`、`scenes` を持つ。場面は `hook`、`question`、1つ以上の `explanation`、`answer` の順。各場面の `kind`、`title`、`audio`（読み上げ文）、`caption`（短い字幕）を記録し、冒頭以外には `diagram` を1〜3項目入れる。図解項目は短い `label` と `icon`（`road`、`person`、`tray`、`building`、`coin`、`document`）を指定する。冒頭には任意で同じ値の `motif` を指定できる。議員の問題提起、区の説明、未決定の事項は明確に区別する。完成時に通告と会議録のURLが投稿文案へ入る。
