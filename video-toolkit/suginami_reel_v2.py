@@ -1,5 +1,6 @@
 """Finish a Suginami Reel V2 package and register it for independent review."""
-from datetime import date
+from datetime import date, datetime, time
+from hashlib import sha256 as sha256_bytes
 from fractions import Fraction
 import json
 from pathlib import Path
@@ -10,7 +11,11 @@ import sys
 import tempfile
 
 from instagram_planning import read_json
-from instagram_production import plan_lock, record_render, require_unpublished, selected_plan, sha256
+from instagram_ledger import JST, encode, transaction
+from instagram_production import (
+    plan_lock, production_artifact, record_render, require_unpublished, review_passes,
+    selected_plan, sha256, write_json,
+)
 from instagram_video import fit_upload_size
 from suginami_minutes import MODE, evidence_sources, text_field
 from suginami_opus import OPUS
@@ -96,36 +101,135 @@ def package_plan(package, instruction):
             "scenes": [{"kind": "explanation", "narration_text": narration}]}
 
 
+def render_package(package, instruction, stage):
+    plan = package_plan(package, instruction)
+    output = stage / "final.mp4"
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", "silent.mp4", "-i", "mix.m4a",
+         "-map", "0:v:0", "-map", "1:a:0", "-map_metadata", "-1", "-map_chapters", "-1",
+         "-vf", "ass=captions.ass:fontsdir=fonts", "-filter_threads", "2", "-threads", "4",
+         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", str(output)],
+        cwd=package, check=True,
+    )
+    fit_upload_size(output)
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(output),
+         "-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-"], check=True,
+    )
+    shutil.copyfile(package / "captions.ass", stage / "captions.ass")
+    if (package / "fonts").is_dir():
+        shutil.copytree(package / "fonts", stage / "fonts")
+    inspection = subprocess.run(
+        [sys.executable, str(CHECK_CAPTIONS), str(stage)], capture_output=True, text=True,
+    )
+    if inspection.returncode:
+        raise ValueError("V2の字幕の安全枠を修正してください。 " + inspection.stderr.strip())
+    plan["caption_inspection"] = inspection.stdout.strip()
+    plan["package_hashes"] = {name: sha256(package / name) for name in (
+        "silent.mp4", "mix.m4a", "captions.ass", "opus-model-provenance.json")}
+    return plan, output
+
+
 def finish(db, plan_id, package, production, producer):
     instruction = selected_plan(db, plan_id)
     folder = production.resolve() / plan_id
     with plan_lock(folder):
         require_unpublished(db, plan_id)
-        plan = package_plan(package, instruction)
         with tempfile.TemporaryDirectory(dir=folder) as job:
-            stage = Path(job)
-            output = stage / "final.mp4"
-            subprocess.run(
-                ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", "silent.mp4", "-i", "mix.m4a",
-                 "-map", "0:v:0", "-map", "1:a:0", "-map_metadata", "-1", "-map_chapters", "-1",
-                 "-vf", "ass=captions.ass:fontsdir=fonts", "-filter_threads", "2", "-threads", "4",
-                 "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", str(output)],
-                cwd=package, check=True,
-            )
-            fit_upload_size(output)
-            subprocess.run(
-                ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(output),
-                 "-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-"], check=True,
-            )
-            shutil.copyfile(package / "captions.ass", stage / "captions.ass")
-            if (package / "fonts").is_dir():
-                shutil.copytree(package / "fonts", stage / "fonts")
-            inspection = subprocess.run(
-                [sys.executable, str(CHECK_CAPTIONS), str(stage)], capture_output=True, text=True,
-            )
-            if inspection.returncode:
-                raise ValueError("V2の字幕の安全枠を修正してください。 " + inspection.stderr.strip())
-            plan["caption_inspection"] = inspection.stdout.strip()
-            plan["package_hashes"] = {name: sha256(package / name) for name in (
-                "silent.mp4", "mix.m4a", "captions.ass", "opus-model-provenance.json")}
+            plan, output = render_package(package, instruction, Path(job))
             return record_render(db, plan_id, folder, plan, output, producer)
+
+
+def replacement_base(db, local, plan_id, now):
+    instruction = selected_plan(db, plan_id)
+    today = now.astimezone(JST)
+    day = instruction["planned_date"]
+    if day < today.date().isoformat() or (day == today.date().isoformat() and today.time() >= time(18)):
+        raise ValueError("公開枠の開始前にV2差し替えを審査・登録してください")
+    publishing = local / "publishing"
+    if (any((publishing / "instagram-api").glob(f"{day}_*.json"))
+            or (publishing / "instagram-publications" / f"{plan_id}.json").is_file()):
+        raise ValueError("当日の公開処理が始まっています")
+    for schedule in (publishing / "standalone-publications").glob("*/scheduled.json"):
+        if read_json(schedule).get("jst_date") == day:
+            raise ValueError("当日は日付指定の個別予約があるため、その予約の審査済み素材を更新してください")
+    row = db.execute("""
+        SELECT p.status, p.artifact_json, p.review_json, ep.post_id
+        FROM plans p LEFT JOIN experiment_posts ep ON ep.plan_id=p.id WHERE p.id=?
+    """, (plan_id,)).fetchone()
+    if row["status"] != "ready" or not row["artifact_json"] or not row["review_json"] or row["post_id"] is not None:
+        raise ValueError("審査済み・未公開の既存予約を指定してください")
+    return instruction, json.loads(row["artifact_json"]), json.loads(row["review_json"])
+
+
+def stage_replacement(db, local, plan_id, producer, *, now=None):
+    selected_plan(db, plan_id)
+    active = local / "publishing" / "experiments" / plan_id
+    editorial = local / "editorial" / plan_id
+    versions = editorial / "v2-replacements"
+    versions.mkdir(parents=True, exist_ok=True)
+    with plan_lock(active), tempfile.TemporaryDirectory(dir=versions) as job:
+        instruction, current, _ = replacement_base(db, local, plan_id, now or datetime.now(JST))
+        stage = Path(job)
+        plan, video = render_package(editorial / "v2", instruction, stage)
+        applied = stage / "video-plan.json"
+        write_json(applied, plan)
+        artifact = production_artifact(plan, applied, video, producer)
+        candidate = artifact["plan_sha256"]
+        request = {
+            "plan_id": plan_id, "planned_date": instruction["planned_date"], "artifact": artifact,
+            "replaces": current, "caption_sha256": sha256_bytes(plan["post_caption"].encode()).hexdigest(),
+        }
+        destination = versions / candidate
+        destination.mkdir()
+        for path in (applied, video):
+            path.replace(destination / path.name)
+        write_json(destination / "review-request.json", request)
+        return {"status": "replacement_review", "candidate": candidate,
+                "review_request": str(destination / "review-request.json"), **artifact}
+
+
+def approve_replacement(db, local, plan_id, candidate, report, *, now=None):
+    if not re.fullmatch(r"[0-9a-f]{64}", candidate):
+        raise ValueError("差し替え候補の制作計画SHA-256を指定してください")
+    selected_plan(db, plan_id)
+    active = local / "publishing" / "experiments" / plan_id
+    version = local / "editorial" / plan_id / "v2-replacements" / candidate
+    with plan_lock(active), transaction(db):
+        instruction, current, previous_review = replacement_base(db, local, plan_id, now or datetime.now(JST))
+        request = read_json(version / "review-request.json")
+        artifact = request["artifact"]
+        report_caption = report.get("caption_sha256")
+        if (request["plan_id"] != plan_id or request["planned_date"] != instruction["planned_date"]
+                or artifact.get("production_style") != STYLE or artifact.get("plan_sha256") != candidate
+                or artifact.get("plan") != "video-plan.json" or artifact.get("video") != "final.mp4"
+                or request["replaces"] != current or report_caption != request["caption_sha256"]):
+            raise ValueError("投稿枠・元の承認版・差し替え版のハッシュが一致しません")
+        approved = read_json(version / "video-plan.json")
+        if (approved.get("instagram_experiment") != instruction
+                or sha256_bytes(approved["post_caption"].encode()).hexdigest() != report_caption):
+            raise ValueError("差し替え候補の投稿文または制作条件が変わっています")
+        if not review_passes(artifact, version, report) or report.get("checks", {}).get("caption_sources") is not True:
+            raise ValueError("独立審査を通過した差し替え版を指定してください")
+        prior = version / "previous-approval"
+        prior.mkdir(exist_ok=True)
+        for key in ("plan", "video"):
+            path = active / current[key]
+            if sha256(path) != current[f"{key}_sha256"]:
+                raise ValueError("保存されている予約版と既存の承認記録が一致しません")
+            shutil.copyfile(path, prior / path.name)
+        handoff = active / "publication-handoff.json"
+        if handoff.is_file():
+            shutil.copyfile(handoff, prior / handoff.name)
+        write_json(prior / "approval.json", {"artifact": current, "review": previous_review})
+        write_json(version / "independent-review.json", report)
+        for key in ("plan", "video"):
+            path = version / artifact[key]
+            with tempfile.TemporaryDirectory(dir=active) as tmp:
+                staged = Path(tmp) / path.name
+                shutil.copyfile(path, staged)
+                staged.replace(active / path.name)
+        db.execute("UPDATE plans SET artifact_json=?, review_json=? WHERE id=?",
+                   (encode(artifact), encode(report), plan_id))
+    return {"status": "ready", "plan_id": plan_id, "planned_date": instruction["planned_date"],
+            "video_sha256": artifact["video_sha256"]}

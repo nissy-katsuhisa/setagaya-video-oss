@@ -9,7 +9,7 @@ from instagram_planning import instructions, register
 from instagram_production import read_json, review, sha256, write_json
 from instagram_run import locations, work_orders
 from suginami_minutes import verified_topics
-from suginami_reel_v2 import OPUS, STYLE, VOICE, finish
+from suginami_reel_v2 import OPUS, STYLE, VOICE, approve_replacement, finish, stage_replacement
 from test_suginami_minutes import source
 
 
@@ -82,6 +82,34 @@ class ReelV2Tests(unittest.TestCase):
                 self.assertEqual(saved["instagram_experiment"]["sources"], plan["sources"])
                 self.assertIn("AI合成音声", handoff["caption"])
                 self.assertEqual(artifact["video_sha256"], handoff["sha256"])
+
+                (package / "post-caption.txt").write_text("差し替えた投稿文", encoding="utf-8")
+                staged = stage_replacement(db, local, plan_id, "replacement-producer", now=now)
+                self.assertEqual(work_orders(db, production)["ready"][0], handoff)
+                replacement = read_json(Path(staged["review_request"]))
+                replacement_report = replacement["artifact"] | {
+                    "reviewer": "replacement-reviewer", "checks": checks | {"caption_sources": True}, "notes": "fixture",
+                    "caption_sha256": replacement["caption_sha256"],
+                }
+                negative = replacement_report | {"checks": checks | {"playback": False}}
+                with self.assertRaisesRegex(ValueError, "独立審査"):
+                    approve_replacement(db, local, plan_id, staged["candidate"], negative, now=now)
+                self.assertEqual(work_orders(db, production)["ready"][0], handoff)
+
+                attempt = local / "publishing" / "instagram-api" / f"{plan['planned_date']}_{plan_id}.json"
+                write_json(attempt, {"attempt": True})
+                with self.assertRaisesRegex(ValueError, "公開処理"):
+                    approve_replacement(db, local, plan_id, staged["candidate"], replacement_report, now=now)
+                attempt.unlink()
+
+                activated = approve_replacement(db, local, plan_id, staged["candidate"], replacement_report, now=now)
+                updated = work_orders(db, production)["ready"][0]
+                self.assertEqual(activated["status"], "ready")
+                self.assertEqual(updated["plan_id"], handoff["plan_id"])
+                self.assertEqual(updated["planned_date"], handoff["planned_date"])
+                self.assertIn("差し替えた投稿文", updated["caption"])
+                archived = Path(staged["review_request"]).parent / "previous-approval/publication-handoff.json"
+                self.assertEqual(read_json(archived), handoff)
 
 
 if __name__ == "__main__":
