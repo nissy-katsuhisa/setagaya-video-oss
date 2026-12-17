@@ -3,6 +3,7 @@ from argparse import ArgumentParser
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
@@ -38,8 +39,11 @@ def run(package):
     completion = next((event for event in reversed(events) if event.get("type") == "result"), {})
     finished = bool(result.returncode == 0 and requested == OPUS and actual == [OPUS]
                     and completion.get("subtype") == "success" and completion.get("is_error") is False)
+    runtime = platform.system()
+    if runtime == "Linux" and "microsoft" in platform.release().lower():
+        runtime = "Windows (WSL)"
     summary = {"requested_model": OPUS, "initialized_model": requested,
-               "actual_models": actual, "completed": finished}
+               "actual_models": actual, "runtime": runtime, "completed": finished}
     with TemporaryDirectory(dir=package) as folder:
         staged = Path(folder) / "opus-model-provenance.json"
         staged.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
