@@ -84,6 +84,30 @@ def apply_treatment(plan, instructions):
     return treated | {"caption_style": {key: caption_value(key, change["to"])}}
 
 
+def require_unpublished(db, plan_id):
+    status = db.execute("SELECT status FROM plans WHERE id=?", (plan_id,)).fetchone()[0]
+    if status == "ready" or db.execute("SELECT 1 FROM experiment_posts WHERE plan_id=?", (plan_id,)).fetchone():
+        raise ValueError("審査承認済みまたは公開済みの制作物は既存の記録を確認してください")
+
+
+def record_render(db, plan_id, folder, plan, staged_video, producer):
+    applied, video = folder / "video-plan.json", folder / "final.mp4"
+    with transaction(db):
+        require_unpublished(db, plan_id)
+        write_json(applied, plan)
+        staged_video.replace(video)
+        artifact = {"plan": applied.name, "video": video.name, "producer": producer,
+                    "plan_sha256": sha256(applied), "video_sha256": sha256(video),
+                    "credits": plan.get("music_and_map_credits", "")}
+        if plan.get("source_mode") == MODE:
+            artifact["source_mode"] = MODE
+        if "production_style" in plan:
+            artifact["production_style"] = plan["production_style"]
+        db.execute("UPDATE plans SET status='review', artifact_json=?, review_json=NULL WHERE id=?",
+                   (encode(artifact), plan_id))
+    return artifact
+
+
 def render(db, plan_id, input_path, root, producer, font=None):
     from make_video import make_video
 
@@ -114,9 +138,7 @@ def render(db, plan_id, input_path, root, producer, font=None):
                 raise ValueError("元録画のハッシュと照合した出典IDが必要です")
     folder = root.resolve() / plan_id
     with plan_lock(folder):
-        status = db.execute("SELECT status FROM plans WHERE id=?", (plan_id,)).fetchone()[0]
-        if status == "ready" or db.execute("SELECT 1 FROM experiment_posts WHERE plan_id=?", (plan_id,)).fetchone():
-            raise ValueError("審査承認済みまたは公開済みの制作物は既存の記録を確認してください")
+        require_unpublished(db, plan_id)
         treated = apply_treatment(plan, instruction)
         media_paths = () if minutes_mode else ("cuts", "opening_video")
         for field in media_paths:
@@ -137,20 +159,7 @@ def render(db, plan_id, input_path, root, producer, font=None):
             make_video(staged_plan, stage / "final.mp4", font)
             staged_video = stage / "final.mp4"
             fit_upload_size(staged_video)
-            applied, video = folder / "video-plan.json", folder / "final.mp4"
-            with transaction(db):
-                if db.execute("SELECT 1 FROM experiment_posts WHERE plan_id=?", (plan_id,)).fetchone():
-                    raise ValueError("制作中に公開済み投稿が紐づけられました")
-                write_json(applied, treated)
-                staged_video.replace(video)
-                artifact = {"plan": applied.name, "video": video.name, "producer": producer,
-                            "plan_sha256": sha256(applied), "video_sha256": sha256(video),
-                            "credits": treated.get("music_and_map_credits", "")}
-                if minutes_mode:
-                    artifact["source_mode"] = MODE
-                db.execute("UPDATE plans SET status='review', artifact_json=?, review_json=NULL WHERE id=?",
-                           (encode(artifact), plan_id))
-    return artifact
+            return record_render(db, plan_id, folder, treated, staged_video, producer)
 
 
 def review(db, plan_id, root, report):

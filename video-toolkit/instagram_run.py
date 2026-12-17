@@ -20,6 +20,7 @@ from instagram_planning import read_json
 from instagram_production import approved_video_plan, plan_lock, posting_caption, render, review, selected_plan, write_json
 from suginami_sources import discover, download
 from suginami_minutes import MODE, evidence_sources, text_field, verified_topics
+from suginami_reel_v2 import finish as finish_v2
 
 
 def locations(local):
@@ -278,6 +279,9 @@ def main():
     minutes.add_argument("--producer", required=True)
     minutes.add_argument("--font", type=Path)
     minutes.add_argument("--voice-engine", choices=("gemini", "openjtalk"), default="gemini")
+    v2 = commands.add_parser("finish-v2", help="杉並リールV2を合成・検査して独立審査に渡す")
+    v2.add_argument("plan_id")
+    v2.add_argument("--producer", required=True)
     checked = commands.add_parser("review")
     checked.add_argument("plan_id")
     checked.add_argument("report", type=Path)
@@ -304,6 +308,14 @@ def main():
             if not args.producer.strip():
                 raise ValueError("固有の制作セッションIDを指定してください")
             outcome = minutes_candidate(local, args.plan_id, args.script, args.producer.strip(), args.font, args.voice_engine)
+        elif args.action == "finish-v2":
+            if not args.producer.strip():
+                raise ValueError("固有の制作セッションIDを指定してください")
+            with ledger(database) as db:
+                selected_plan(db, args.plan_id)
+                package = local / "editorial" / args.plan_id / "v2"
+                result = finish_v2(db, args.plan_id, package, production, args.producer.strip())
+                outcome = result | work_orders(db, production)
         else:
             with ledger(database) as db:
                 if args.action == "review":
