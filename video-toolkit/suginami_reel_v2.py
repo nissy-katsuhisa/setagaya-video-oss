@@ -1,0 +1,124 @@
+"""Finish a Suginami Reel V2 package and register it for independent review."""
+from fractions import Fraction
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+from instagram_planning import read_json
+from instagram_production import plan_lock, record_render, require_unpublished, selected_plan, sha256
+from instagram_video import fit_upload_size
+from suginami_minutes import MODE, evidence_sources, text_field
+
+
+STYLE = "suginami-reel-v2"
+OPUS = "claude-opus-5-5"
+VOICE = {"model": "gemini-3.8-flash-tts", "voice": "Charon", "tempo": 1.2}
+AI_CREDIT = "ナレーションにはAI合成音声を使用しています。"
+CHECK_CAPTIONS = Path(__file__).parent / ".claude/skills/suginami-reel-v2/scripts/check_captions.py"
+
+
+def probe(path):
+    completed = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)],
+        check=True, capture_output=True, text=True,
+    )
+    return json.loads(completed.stdout)
+
+
+def media_duration(package):
+    silent = probe(package / "silent.mp4")
+    mix = probe(package / "mix.m4a")
+    if len(silent["streams"]) != 1 or len(mix["streams"]) != 1:
+        raise ValueError("無音の3D映像と、ナレーションを含む音声を別々に用意してください")
+    picture, audio = silent["streams"][0], mix["streams"][0]
+    video_seconds = float(silent["format"]["duration"])
+    audio_seconds = float(mix["format"]["duration"])
+    if (picture["codec_name"] != "h264" or (picture.get("width"), picture.get("height")) != (1080, 1920)
+            or Fraction(picture["avg_frame_rate"]) != 30 or audio["codec_name"] != "aac"
+            or audio["sample_rate"] != "48000" or not 0 < video_seconds
+            or not 0 < audio_seconds or abs(video_seconds - audio_seconds) > 0.18):
+        raise ValueError("V2の映像寸法・fps・音声形式・映像と音声の尺を確認してください")
+    return video_seconds
+
+
+def package_plan(package, instruction):
+    metadata = read_json(package / "package.json")
+    evidence = read_json(package / "evidence.json")
+    authorship = read_json(package / "opus-model-provenance.json")
+    if (not instruction["topic_id"].startswith("minutes-") or evidence_sources(evidence) != instruction["sources"]
+            or evidence["agenda_heading"].strip() != instruction["title"]):
+        raise ValueError("通告と会議録の出典を登録済み議題に揃えてください")
+    if (authorship.get("requested_model") != OPUS or authorship.get("actual_models") != [OPUS]
+            or authorship.get("completed") is not True):
+        raise ValueError("Claude Opus 5.5 の完了済みモデル記録を確認してください")
+    if metadata.get("narration_voice") != VOICE:
+        raise ValueError("Gemini Charon の1.2倍速を使用してください")
+    if metadata.get("change") != instruction["change"]:
+        raise ValueError("3D動画に適用した変更を登録済みの仮説に揃えてください")
+    narration = (package / "narration-display.txt").read_text(encoding="utf-8").strip()
+    if not narration or not (package / "narration-reading.txt").read_text(encoding="utf-8").strip():
+        raise ValueError("表示用原稿と読み上げ用原稿を記録してください")
+    if not (package / "opus-brief.md").read_text(encoding="utf-8").strip():
+        raise ValueError("Opus用の制作指示を記録してください")
+    scene = package / "scene"
+    if not scene.is_dir() or not any(path.is_file() for path in scene.rglob("*")):
+        raise ValueError("Opusが作成したThree.jsシーンのソースを記録してください")
+    credits = text_field(metadata, "credits")
+    draft = text_field({"caption": (package / "post-caption.txt").read_text(encoding="utf-8")}, "caption")
+    source_line = "出典\n" + "\n".join(instruction["sources"])
+    caption = "\n\n".join((draft, source_line, AI_CREDIT, credits))
+    if len(caption) > 2200:
+        raise ValueError("出典・AI音声の表記も含めて投稿文を2200文字以内にしてください")
+    duration = media_duration(package)
+    details = metadata.get("treatment_evidence")
+    if not isinstance(details, list) or not details or any(
+        not isinstance(item, dict) or type(item.get("start_s")) not in (int, float)
+        or type(item.get("end_s")) not in (int, float)
+        or not 0 <= item["start_s"] < item["end_s"] <= duration
+        or not isinstance(item.get("description"), str) or not item["description"].strip()
+        for item in details
+    ):
+        raise ValueError("変更を適用した画面または発話の時刻と内容を記録してください")
+    return {"title": text_field(metadata, "title"), "source_mode": MODE, "source_evidence": evidence,
+            "production_style": STYLE, "narration_voice": VOICE, "authorship": authorship,
+            "music_and_map_credits": credits, "post_caption": caption,
+            "instagram_experiment": instruction, "treatment_evidence": details,
+            "scenes": [{"kind": "explanation", "narration_text": narration}]}
+
+
+def finish(db, plan_id, package, production, producer):
+    instruction = selected_plan(db, plan_id)
+    folder = production.resolve() / plan_id
+    with plan_lock(folder):
+        require_unpublished(db, plan_id)
+        plan = package_plan(package, instruction)
+        with tempfile.TemporaryDirectory(dir=folder) as job:
+            stage = Path(job)
+            output = stage / "final.mp4"
+            subprocess.run(
+                ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", "silent.mp4", "-i", "mix.m4a",
+                 "-map", "0:v:0", "-map", "1:a:0", "-map_metadata", "-1", "-map_chapters", "-1",
+                 "-vf", "ass=captions.ass:fontsdir=fonts", "-filter_threads", "2", "-threads", "4",
+                 "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", str(output)],
+                cwd=package, check=True,
+            )
+            fit_upload_size(output)
+            subprocess.run(
+                ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(output),
+                 "-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-"], check=True,
+            )
+            shutil.copyfile(package / "captions.ass", stage / "captions.ass")
+            if (package / "fonts").is_dir():
+                shutil.copytree(package / "fonts", stage / "fonts")
+            inspection = subprocess.run(
+                [sys.executable, str(CHECK_CAPTIONS), str(stage)], capture_output=True, text=True,
+            )
+            if inspection.returncode:
+                raise ValueError("V2の字幕の安全枠を修正してください。 " + inspection.stderr.strip())
+            plan["caption_inspection"] = inspection.stdout.strip()
+            plan["package_hashes"] = {name: sha256(package / name) for name in (
+                "silent.mp4", "mix.m4a", "captions.ass", "opus-model-provenance.json")}
+            return record_render(db, plan_id, folder, plan, output, producer)

@@ -127,7 +127,7 @@ mountReelCalendar(document.getElementById("reel-calendar"), data.hypotheses);
 1. 新しい作業領域でリポジトリの `main` を開き、`python -m pip install -r video-toolkit/requirements-collect.txt -r video-toolkit/requirements.txt` で依存関係を用意する。
 2. [杉並区議会の一般質問通告](https://www.city.suginami.tokyo.jp/kugikai/kaigi/daihyouippan/index.html) から候補を選ぶ。[本会議の会議録](https://suginami.gijiroku.com/voices/voices/g08v_viewh.asp) で同じ会議日・質問者・議題を探し、区の答弁まで照合する。会議録がまだ出ていない議題は保留し、会議録がある回から異なる未使用の議題を探す。会議録の発言ごとのリンクには `FINO` と `HUID` を含める。以前の計画や公開済みの議題と重複しないことも確認する。
 3. 下記形式の候補JSONを共有対象の `local/` の外に置き、`python video-toolkit/instagram_run.py --secret-stdin cycle --anchor YYYY-MM-DD --minutes-topics 候補JSON` を実行する。共有状態を復元し、本番D1の同期と評価を行う。新規計画の日に確認済みの未使用候補が2件あれば `cycle.planning.status` は `waiting_for_hypothesis` となり、提案用の `context` を返す。担当モデルは主指標、計測、前回の結果、参考リール、題材を使い、2本に再現できる変更を一つ提案する。同じコマンドに `--hypothesis 提案JSON` を追加して台帳に登録する。登録済みの同日枠はそのまま使う。候補が不足する日は確認済みの候補だけを渡し、既存の制作と評価を続ける。
-4. 日付が当日以降で、一般質問通告と会議録の質問・答弁が登録された `work` の `produce` を処理する。各計画の議題名・発言者・会議日に沿って、会議録から確認できた内容で台本を作る。出典と台本のJSONを用意し、`python video-toolkit/instagram_run.py render-minutes 計画ID 台本JSON --producer 制作実行ID` を実行する。質問と答弁は合成ナレーションと新規に描画した図解で表現する。両方に同じ実験条件と音声設定を適用する。
+4. 日付が当日以降で、一般質問通告と会議録の質問・答弁が登録された `work` の `produce` を処理する。新作には学校健診リールと同じ [杉並リールV2](.claude/skills/suginami-reel-v2/SKILL.md) を使う。公式会議録に基づく台本と確定済みのGemini Charon音声を用意し、Claude Opus 5.5で全編のThree.jsシーンを制作する。両方に同じ実験条件と音声設定を適用する。下記のV2引き渡しを使い、審査済みの計画はその版を引き継ぐ。
 5. 完成した動画は `review-request.json` とともに `instagram_cloud.py --secret-stdin save` で非公開R2へ保存する。引用確定前なら確認メモと出典の候補を保存する。
 
 ### 仮説提案JSON
@@ -153,13 +153,34 @@ mountReelCalendar(document.getElementById("reel-calendar"), data.hypotheses);
 }
 ```
 
-`change.kind` が `script` の場合、`scene` は冒頭・質問・解説・答弁のいずれかを英語の場面名で指定する。`field` は `title`、`caption`、`narration`、冒頭なら `motif`、それ以外なら `diagram` から一つ指定する。制作担当は登録された `instruction` を各台本へ反映する。レンダー時は対象場面の実際の値を制作プランの `treatment_evidence` に保存し、独立審査で完成動画に反映されているか照合する。
+`change.kind` が `script` の場合、`scene` は冒頭・質問・解説・答弁のいずれかを英語の場面名で指定する。`field` は `title`、`caption`、`narration`、冒頭なら `motif`、それ以外なら `diagram` から一つ指定する。制作担当は登録された `instruction` を各台本とV2の制作指示へ反映する。対象場面と実際の変更を記録し、独立審査で完成動画に反映されているか照合する。
 
 `caption` の場合は `kind`、`variable`、`label`、`from`、`to` を指定する。`variable` は `hook_caption_` または `body_caption_` と `scale`（`"100%"` から90〜125%の整数）、`color`（`"white"` から `"yellow"` または `"cyan"`）、`position`（`"bottom"` から `"top"`）を組み合わせる。同じ設定を両方にレンダーで適用する。いずれの方式も、提案が不正なら `invalid_hypothesis` の理由に沿って修正し、同じ日の既存登録を優先する。
 
 ### 出典・台本JSON
 
 候補JSONの `topics` 配列には、該当定例会の一般質問通告URL（`notice_url`）、会議日（`meeting_date`）、質問者（`questioner`）、通告の議題名（`agenda_heading`）、会議録の質問・答弁（`question`、`answer`）を入れる。質問と答弁にはそれぞれ発言の直リンク `url`、発言者 `speaker`、本文から抜いた短い原文 `quote` を記録する。質問者の文字表記は両資料を照合したうえで揃える。
+
+### V2の制作と引き渡し
+
+1. `local/editorial/計画ID/v2/` を非公開の制作フォルダとし、照合済みの候補と同じ形式で `evidence.json` を保存する。議会の映像や原音を使わず、V2スキルに従って表示用・読み上げ用の原稿を別に作る。Geminiの `gemini-3.8-flash-tts`、`Charon`、1.2倍速で音声を確定し、発話時刻を確認する。BGMの権利を確認し、48kHz AACの `mix.m4a` を用意する。
+2. V2スキルのブリーフを `opus-brief.md` に書く。ソースは `scene/` に置き、音声と素材は作業フォルダの相対パスで示す。Claude Codeが利用できる所有者の実行環境で、最新の制作キットから `python video-toolkit/suginami_opus.py 制作フォルダ` を実行する。学校健診と同様にMacを使う場合は、Mac Codexで既存接続を確認し、現在のCodex Cloudに構成されたSSHポータルと検証済みホスト鍵で、対象フォルダだけを非公開で往復転送する。タスクの本文で渡すのは作業パス、接続先、公開ホスト鍵、照合用ハッシュに限る。Cloudで音声を作ってからMacに渡す場合も、シークレットの移動は不要。各計画の実作業と入出力の所在を保存する。
+3. 実際に応答したモデルの記録 `opus-model-provenance.json` と再描画できるコードを残す。Three.jsシーンをChromiumで実測尺まで描画し、1080×1920・30fpsの無音H.264を `silent.mp4` にする。字幕は `captions.ass` に分け、追加書体を使う場合はライセンスの記録とともに `fonts/` に置く。制作フォルダに `narration-display.txt`、`narration-reading.txt`、`post-caption.txt`（本文案）、下記の `package.json` を用意する。
+4. `python video-toolkit/instagram_run.py finish-v2 計画ID --producer 制作実行ID` で字幕を合成し、投稿用サイズに収める。完成動画の全編デコードと字幕の全フレーム検査を通した版だけが、ハッシュ付き審査依頼を発行できる。最終再生とUIの重なりはV2スキルに沿って確認する。認証、Mac接続、Opusの実応答、映像、Charon音声が揃わないときは、揃った資料と失敗した工程を非公開R2へ保存し、同じ条件で再開する。
+
+```json
+{
+  "title": "動画の見出し",
+  "narration_voice": {"model": "gemini-3.8-flash-tts", "voice": "Charon", "tempo": 1.2},
+  "change": {"variable": "hook_caption_color", "from": "white", "to": "yellow"},
+  "treatment_evidence": [{"start_s": 0.2, "end_s": 2.5, "description": "冒頭の問いの字幕を黄色で表示"}],
+  "credits": "BGM・書体・素材の権利表記"
+}
+```
+
+`change` には `production.json` の `change` をそのまま入れる。投稿文には正式な出典3件、AI音声の明記、権利表記が追加される。審査では `treatment_evidence` の時刻を完成動画と照合する。
+
+### 従来の会議録レンダーを手動で再現する場合
 
 台本JSONは `title`、採用した候補と同じ `evidence`、`scenes` を持つ。場面は `hook`、`question`、1つ以上の `explanation`、`answer` の順。各場面の `kind`、`title`、`audio`（読み上げ文）、`caption`（短い字幕）を記録し、冒頭以外には `diagram` を1〜3項目入れる。図解項目は短い `label` と `icon`（`road`、`person`、`tray`、`building`、`coin`、`document`）を指定する。冒頭には任意で同じ値の `motif` を指定できる。議員の問題提起、区の説明、未決定の事項は明確に区別する。完成時に通告と会議録のURLが投稿文案へ入る。
 
