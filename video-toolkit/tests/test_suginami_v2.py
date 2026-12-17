@@ -75,7 +75,11 @@ class ReelV2Tests(unittest.TestCase):
                 report = artifact | {"reviewer": "independent", "checks": checks, "notes": "fixture"}
                 self.assertEqual(review(db, plan_id, production, report)["status"], "ready")
                 handoff = work_orders(db, production)["ready"][0]
-                self.assertTrue(all(url in handoff["caption"] for url in plan["sources"]))
+                self.assertIn("出典　杉並区議会 会議録（2026年5月26日・テスト議員）", handoff["caption"])
+                self.assertNotIn("https://", handoff["caption"])
+                saved = read_json(folder / "video-plan.json")
+                self.assertEqual(saved["source_evidence"], evidence)
+                self.assertEqual(saved["instagram_experiment"]["sources"], plan["sources"])
                 self.assertIn("AI合成音声", handoff["caption"])
                 self.assertEqual(artifact["video_sha256"], handoff["sha256"])
 

@@ -1,7 +1,9 @@
 """Finish a Suginami Reel V2 package and register it for independent review."""
+from datetime import date
 from fractions import Fraction
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -68,7 +70,12 @@ def package_plan(package, instruction):
         raise ValueError("Opusが作成したThree.jsシーンのソースを記録してください")
     credits = text_field(metadata, "credits")
     draft = text_field({"caption": (package / "post-caption.txt").read_text(encoding="utf-8")}, "caption")
-    source_line = "出典\n" + "\n".join(instruction["sources"])
+    if re.search(r"https?://", draft, re.IGNORECASE):
+        raise ValueError("投稿文案は短い本文にまとめ、出典URLは evidence.json に記録してください")
+    meeting = date.fromisoformat(evidence["meeting_date"])
+    meeting_day = f"{meeting.year}年{meeting.month}月{meeting.day}日"
+    questioner = text_field(evidence, "questioner")
+    source_line = f"出典　杉並区議会 会議録（{meeting_day}・{questioner}）"
     caption = "\n\n".join((draft, source_line, AI_CREDIT, credits))
     if len(caption) > 2200:
         raise ValueError("出典・AI音声の表記も含めて投稿文を2200文字以内にしてください")
