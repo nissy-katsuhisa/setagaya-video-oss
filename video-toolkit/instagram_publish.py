@@ -21,6 +21,7 @@ from instagram_cloud import LEDGER, PLAN, NoRedirect, Storage, materialize, norm
 from instagram_d1 import ACCOUNT, reel_url
 from instagram_production import approved_video_plan, posting_caption
 from instagram_video import MAX_UPLOAD_BYTES
+from suginami_reel_v2 import OPUS, STYLE
 
 
 GRAPH = "https://graph.facebook.com/v27.0"
@@ -141,7 +142,15 @@ def extract(store, manifest, root, names):
     materialize(root, {"files": {name: manifest["files"][name] for name in names}}, store)
 
 
-def candidate(store, manifest, root, day):
+def approved_v2(artifact, plan):
+    authorship = plan.get("authorship") or {}
+    return (artifact.get("production_style") == STYLE == plan.get("production_style")
+            and authorship.get("requested_model") == OPUS
+            and authorship.get("actual_models") == [OPUS]
+            and authorship.get("completed") is True)
+
+
+def candidate(store, manifest, root, day, *, v2_only=False):
     extract(store, manifest, root, [LEDGER])
     with closing(sqlite3.connect((root / LEDGER).as_uri() + "?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
@@ -156,6 +165,9 @@ def candidate(store, manifest, root, day):
     if not rows or rows[0]["status"] != "ready" or rows[0]["post_id"] is not None:
         return None
     row = rows[0]
+    artifact, review = (json.loads(row[field] or "{}") for field in ("artifact_json", "review_json"))
+    if v2_only and artifact.get("production_style") != STYLE:
+        return None
     plan = row["id"]
     if not PLAN.fullmatch(plan):
         raise ValueError("投稿計画IDが無効です")
@@ -166,8 +178,9 @@ def candidate(store, manifest, root, day):
     extract(store, manifest, root, names)
     folder = root / prefix
     handoff = json.loads((root / names[0]).read_text(encoding="utf-8"))
-    artifact, review = (json.loads(row[field] or "{}") for field in ("artifact_json", "review_json"))
     approved = approved_video_plan(folder, artifact)
+    if v2_only and not approved_v2(artifact, approved):
+        return None
     caption = posting_caption(approved, row["title"], json.loads(row["sources_json"]), artifact.get("credits", ""))
     video = (root / names[-1]).read_bytes()
     sha = digest(video)
@@ -237,7 +250,7 @@ def record_publication(store, plan, row):
     return {"status": "published", "plan_id": plan, "media_id": row["id"], "url": row["permalink"]}
 
 
-def publish_today(api, store, now, first_day):
+def publish_today(api, store, now, first_day, *, v2_only=False):
     day = now.date()
     if day < first_day or now.time() < SLOT:
         raise ValueError("登録された公開日時の範囲外です")
@@ -246,7 +259,7 @@ def publish_today(api, store, now, first_day):
         raise ValueError("共有台帳が未初期化です")
     receipts = {record["plan_id"] for record in store.receipts()}
     with tempfile.TemporaryDirectory() as directory:
-        target = candidate(store, manifest, Path(directory), day)
+        target = candidate(store, manifest, Path(directory), day, v2_only=v2_only)
     pending = list(awaiting_reconciliation(store, manifest, receipts))
     if not (target or pending):
         return {"status": "no_reviewed_reel", "day": day.isoformat()}
@@ -309,6 +322,7 @@ def publish_today(api, store, now, first_day):
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--from-date", type=date.fromisoformat, help="このJST日付以降の計画を公開")
+    cli.add_argument("--v2-only", action="store_true", help="V2の制作記録を検証できる承認済み動画だけ公開")
     args = cli.parse_args()
     try:
         api = Instagram(os.environ.get("INSTAGRAM_PUBLISH_ACCESS_TOKEN"))
@@ -316,7 +330,7 @@ def main():
             result = {"meta": "verified", "quota_available": api.check()}
         else:
             store = Storage(sys.stdin.readline().rstrip("\r\n"))
-            result = publish_today(api, store, datetime.now(JST), args.from_date)
+            result = publish_today(api, store, datetime.now(JST), args.from_date, v2_only=args.v2_only)
             if result["status"] in {"published", "already_published"}:
                 from instagram_discord import notify_published_plan
 
