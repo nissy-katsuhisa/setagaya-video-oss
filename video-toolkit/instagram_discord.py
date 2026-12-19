@@ -1,5 +1,6 @@
-"""Send reviewed reel notifications to the fixed Discord thread from Codex Cloud."""
+"""Send reel completion and publication notifications to the existing Discord thread."""
 from base64 import b64encode
+from hashlib import sha256
 import json
 import math
 import os
@@ -20,6 +21,10 @@ URL_PATH = re.compile(r"/api/v10/webhooks/\d{17,22}/[A-Za-z0-9_-]{20,150}\Z")
 ACTION = "/api/loop/discord/"
 MAX_VIDEO_BYTES = 20 * 1024 * 1024
 SMALL_VIDEO_BYTES = 9_500_000
+STANDALONE = re.compile(r"20\d{2}-\d{2}-\d{2}-[a-z0-9-]{1,80}\Z")
+RELEASE_PREFIX = "publishing/standalone-publications/"
+MEDIA_ID = re.compile(r"\d{12,24}\Z")
+DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 
 
 class NoDiscordRedirect(HTTPRedirectHandler):
@@ -228,7 +233,12 @@ def posting_message(item):
     else:
         label = "投稿文章（案）"
         caption = item.get("caption") or "未設定"
-    heading = "Instagram公開済み" if published_at else "動画完成（独立審査済み）"
+    if published_at:
+        heading = "Instagram公開済み"
+    elif item.get("review_pending"):
+        heading = "動画完成（独立審査前）"
+    else:
+        heading = "動画完成（独立審査済み）"
     fields = f"**{label}**\n{caption}\n\n**仮説**\n{item.get('hypothesis') or '未記録'}\n\n**投稿日時**\n{timestamp}"
     body = f"**{heading}｜{item['title']}**\n\n{fields}"
     if discord_size(body) <= 2000:
@@ -249,7 +259,13 @@ def record_delivery(store, plan_id, field, *, old, new):
 
     for _ in range(3):
         state, revision = store.state()
-        if not state or not any(item.get("plan_id") == plan_id for item in state.get("discord_ready", [])):
+        if not state:
+            return False
+        if STANDALONE.fullmatch(plan_id):
+            filenames = ("published.json",) if field == "instagram_id" else ("creation.json", "scheduled.json")
+            if not any(f"{RELEASE_PREFIX}{plan_id}/{filename}" in state["files"] for filename in filenames):
+                return False
+        elif not any(item.get("plan_id") == plan_id for item in state.get("discord_ready", [])):
             return False
         deliveries = dict(state.get("discord_deliveries", {}))
         record = dict(deliveries.get(plan_id, {}))
@@ -294,6 +310,10 @@ def send_posting_field(store, url, plan_id, field, payload):
 
 
 def publication_messages(store, url, item):
+    from instagram_d1 import reel_url
+
+    if not reel_url(item.get("instagram_url")):
+        return {"status": "publication_url_pending"}
     plan_id = item["plan_id"]
     post_id = item["instagram_post_id"]
     record = delivery_record(store, plan_id)
@@ -320,8 +340,119 @@ def publication_messages(store, url, item):
             details = send_posting_field(store, url, plan_id, "publication_details", posting_message(item))
     if details["status"] != "sent":
         return details
-    return send_posting_field(store, url, plan_id, "instagram_id",
-                              {"content": post_id, "allowed_mentions": {"parse": []}})
+    return send_publication_link(store, url, plan_id, item.get("instagram_url"))
+
+
+def send_publication_link(store, webhook, key, permalink):
+    from instagram_d1 import reel_url
+
+    if not reel_url(permalink):
+        return {"status": "publication_url_pending"}
+    return send_posting_field(store, webhook, key, "instagram_id",
+                              {"content": f"**Instagram公開済み**\n{permalink}", "allowed_mentions": {"parse": []}})
+
+
+def notify_published_plan(store, api, plan_id):
+    """Use the confirmed Meta receipt immediately, independently of D1 ingestion."""
+    receipt = next((row for row in store.receipts() if row.get("plan_id") == plan_id), None)
+    media_id = (receipt or {}).get("media_id", "")
+    if not MEDIA_ID.fullmatch(media_id):
+        return {"status": "publication_receipt_pending"}
+    row = api.graph(f"/{media_id}", "通知用の公開URLを照合", fields="id,permalink,media_product_type")
+    if row.get("id") != media_id or row.get("media_product_type") != "REELS":
+        return {"status": "publication_url_pending"}
+    url, session = discord_connection(store)
+    return send_publication_link(store, url, plan_id, row.get("permalink")) if url else session
+
+
+def checked_blob(store, identifier):
+    if not isinstance(identifier, str) or not DIGEST.fullmatch(identifier):
+        raise ValueError("単発リールの保存ハッシュを確認できません")
+    blob = store.blob(identifier)
+    if sha256(blob).hexdigest() != identifier:
+        raise ValueError("単発リールの保存内容が一致しません")
+    return blob
+
+
+def standalone_record(store, key, filename):
+    state, _ = store.state()
+    item = state["files"].get(f"{RELEASE_PREFIX}{key}/{filename}")
+    return json.loads(checked_blob(store, item["sha256"])) if item else None
+
+
+def standalone_video(store, key):
+    creation = standalone_record(store, key, "creation.json")
+    if creation:
+        caption = checked_blob(store, creation["caption_sha256"]).decode()
+        chunks = creation["video_chunks"]
+        checksum = creation["video_sha256"]
+        if creation["key"] != key or creation["jst_date"] != key[:10]:
+            raise ValueError("制作完了通知の単発枠が一致しません")
+        metadata = creation
+    else:
+        marker = standalone_record(store, key, "scheduled.json") or {}
+        release = json.loads(checked_blob(store, marker["release_sha256"]))
+        spec, approval = release["spec"], release["approval"]
+        if (spec["key"] != key or spec["jst_date"] != marker["jst_date"]
+                or spec["username"] != "marumie_suginamikugikai" or spec["video_sha256"] != approval["video_sha256"]
+                or spec["caption_sha256"] != approval["caption_sha256"]
+                or any(approval.get("checks", {}).get(name) is not True
+                       for name in ("question_notice", "official_minutes", "playback", "caption_sources", "rights"))):
+            raise ValueError("単発リールの審査対象と予約が一致しません")
+        caption = checked_blob(store, spec["caption_sha256"]).decode()
+        chunks = release["video_chunks"]
+        checksum = spec["video_sha256"]
+        metadata = spec
+    video = b"".join(checked_blob(store, part) for part in chunks)
+    if not 0 < len(video) <= MAX_VIDEO_BYTES or sha256(video).hexdigest() != checksum:
+        raise ValueError("単発リールの動画が保存済みファイルと一致しません")
+    title = metadata.get("title") or caption.splitlines()[0]
+    review = "（独立審査前）" if creation else ""
+    planned_time = metadata.get("jst_time", "18:00")
+    payload = {"content": f"**動画完成{review}｜{title}**\n投稿予定 {metadata['jst_date']} {planned_time} JST",
+               "allowed_mentions": {"parse": []}}
+    return payload, video
+
+
+def standalone_publication(store, webhook, key):
+    receipt = standalone_record(store, key, "published.json") or {}
+    if receipt.get("status") != "published" or not MEDIA_ID.fullmatch(receipt.get("media_id") or ""):
+        return {"status": "publication_receipt_pending"}
+    return send_publication_link(store, webhook, key, receipt.get("url"))
+
+
+def notify_standalone(store, key, *, published):
+    """Notify from owner-only standalone files and their publication receipt."""
+    if not STANDALONE.fullmatch(key):
+        raise ValueError("単発リールのキーを確認できません")
+    field = "instagram_id" if published else "standalone_video"
+    prior = delivery_record(store, key).get(field)
+    if prior:
+        return prior
+    if published:
+        webhook, session = discord_connection(store)
+        return standalone_publication(store, webhook, key) if webhook else session
+
+    payload, video = standalone_video(store, key)
+    webhook, session = discord_connection(store)
+    if not webhook:
+        return session
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        source = directory / (key + ".mp4")
+        source.write_bytes(video)
+        claim = {"status": "sending", "claim": uuid4().hex}
+        if not record_delivery(store, key, field, old=None, new=claim):
+            return delivery_record(store, key).get(field, {"status": "pending"})
+        code, message, attachment = send_attachment(webhook, payload, source, directory)
+        if delivered_video(code, message, attachment):
+            result = {"status": "sent", "message_id": message["id"]}
+        elif code and 400 <= code < 500:
+            result = None
+        else:
+            result = {"status": "delivery_uncertain"}
+        record_delivery(store, key, field, old=claim, new=result)
+        return result or {"status": "retry_pending", "http_status": code}
 
 
 def notify_discord(store, *, verify_only=False):
@@ -377,6 +508,14 @@ def notify_discord(store, *, verify_only=False):
         result = publication_messages(store, url, item)
         if result:
             publications.append({"plan_id": item["plan_id"], **result})
+            if result.get("http_status") == 429:
+                return {"status": verified["status"], "deliveries": sent, "publication_ids": publications}
+    latest = store.state()[0] or {}
+    for key, delivered in latest.get("discord_deliveries", {}).items():
+        if (STANDALONE.fullmatch(key) and delivered.get("standalone_video") and not delivered.get("instagram_id")
+                and f"{RELEASE_PREFIX}{key}/published.json" in latest["files"]):
+            result = standalone_publication(store, url, key)
+            publications.append({"release_key": key, **result})
             if result.get("http_status") == 429:
                 break
     return {"status": verified["status"], "deliveries": sent, "publication_ids": publications}

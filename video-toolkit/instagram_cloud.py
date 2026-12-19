@@ -176,13 +176,14 @@ def marker(root):
 
 def discord_ready(db, root, indexed):
     values = {"white": "白", "yellow": "黄", "cyan": "水色", "top": "上", "bottom": "下"}
-    query = """SELECT p.id, p.title, p.planned_date, p.sources_json, p.artifact_json,
+    query = """SELECT p.id, p.title, p.planned_date, p.sources_json, p.artifact_json, p.status,
                       e.change_json, e.hypothesis, post.platform_post_id AS instagram_post_id,
-                      post.published_at, post.title AS published_caption
+                      post.published_at, post.permalink, post.title AS published_caption
                FROM plans p JOIN experiments e ON e.id=p.experiment_id
                LEFT JOIN experiment_posts x ON x.plan_id=p.id
                LEFT JOIN posts post ON post.id=x.post_id
-               WHERE p.status='ready' AND p.review_json IS NOT NULL AND e.account_username=?
+               WHERE p.artifact_json IS NOT NULL AND e.account_username=?
+                 AND (p.status='review' OR (p.status='ready' AND p.review_json IS NOT NULL))
                ORDER BY p.planned_date,p.slot"""
     notifications = []
     for row in db.execute(query, (ACCOUNT,)):
@@ -205,7 +206,8 @@ def discord_ready(db, root, indexed):
                   "planned_date": row["planned_date"], "sources": sources,
                   "change": f"{label} {before} → {after}",
                   "caption": caption, "caption_is_published": confirmed_caption, "hypothesis": row["hypothesis"],
-                  "published_at": row["published_at"], "instagram_post_id": row["instagram_post_id"]}
+                  "published_at": row["published_at"], "instagram_post_id": row["instagram_post_id"],
+                  "instagram_url": row["permalink"], "review_pending": row["status"] == "review"}
         video = indexed.get(f"publishing/experiments/{row['id']}/final.mp4")
         if video and artifact.get("video") == "final.mp4" and artifact.get("video_sha256") == video["sha256"]:
             notice["video_sha256"] = video["sha256"]
@@ -249,7 +251,8 @@ def save(root, store, *, initialize=False):
         if actual != revision or state != manifest:
             raise Conflict("台帳の保存後に共有状態が更新されました。最新版から再開してください")
         result = {"revision": revision, "files": len(indexed), "cards": len(displayed), "changed": manifest != remote}
-        if ready:
+        standalone_notices = any(item.get("standalone_video") for item in manifest.get("discord_deliveries", {}).values())
+        if ready or standalone_notices:
             try:
                 result["discord"] = store.notify_discord()
             except (OSError, ValueError, URLError) as error:
@@ -346,8 +349,11 @@ def main():
     commands = cli.add_subparsers(dest="command", required=True)
     commands.add_parser("restore")
     commands.add_parser("receipts")
-    discord = commands.add_parser("discord", help="Discord公式APIに接続して、審査済み動画の通知を処理")
-    discord.add_argument("--verify-only", action="store_true")
+    discord = commands.add_parser("discord", help="Discordに完成動画または公開リンクを通知")
+    action = discord.add_mutually_exclusive_group()
+    action.add_argument("--verify-only", action="store_true")
+    action.add_argument("--standalone-created", metavar="RELEASE_KEY")
+    action.add_argument("--standalone-published", metavar="RELEASE_KEY")
     saved = commands.add_parser("save")
     saved.add_argument("--initialize", action="store_true")
     posted = commands.add_parser("publication")
@@ -366,9 +372,13 @@ def main():
         elif args.command == "receipts":
             result = local_receipts(args.local.resolve(), store)
         elif args.command == "discord":
-            from instagram_discord import notify_discord
+            from instagram_discord import notify_discord, notify_standalone
 
-            result = notify_discord(store, verify_only=args.verify_only)
+            if args.standalone_created or args.standalone_published:
+                result = notify_standalone(store, args.standalone_created or args.standalone_published,
+                                           published=bool(args.standalone_published))
+            else:
+                result = notify_discord(store, verify_only=args.verify_only)
         else:
             result = store.publication(normalized_receipt(args.plan_id, args.media_id, args.permalink))
         print(json.dumps(result, ensure_ascii=False))

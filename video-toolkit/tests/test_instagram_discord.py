@@ -6,8 +6,8 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
-from instagram_discord import (THREAD, delivered_video, multipart_video, post_video, posting_message,
-                               publication_messages, send_attachment)
+from instagram_discord import (THREAD, delivered_video, multipart_video, notify_standalone, post_video,
+                               posting_message, publication_messages, send_attachment)
 
 
 class DiscordVideo(unittest.TestCase):
@@ -66,14 +66,15 @@ class DiscordVideo(unittest.TestCase):
         long_message = posting_message(planned | {"caption": caption})
         self.assertIn(caption, "".join(embed["description"] for embed in long_message["embeds"]))
 
-    def test_publication_updates_video_then_posts_only_the_instagram_id_once(self):
+    def test_publication_updates_video_then_posts_the_instagram_link_once(self):
         plan = "suginami-2026-12-09-1"
         actual_id = "18083340192043518"
+        permalink = "https://www.instagram.com/reel/VerifiedExample/"
         video_id = "1579045804511854662"
         separate_id = "1579045804511854888"
         item = {"plan_id": plan, "title": "動画", "caption": "公開したときの文章", "caption_is_published": True,
                 "hypothesis": "認知が改善する", "published_at": "2026-12-09T10:00:00+00:00",
-                "instagram_post_id": actual_id}
+                "instagram_post_id": actual_id, "instagram_url": permalink}
 
         class Store:
             state_data = {"discord_ready": [item], "discord_deliveries": {
@@ -101,7 +102,47 @@ class DiscordVideo(unittest.TestCase):
         self.assertEqual(edit.kwargs["method"], "PATCH")
         self.assertNotIn("attachments", edit.kwargs["payload"])
         self.assertIn("2026-12-09 19:00 JST", edit.kwargs["payload"]["content"])
-        self.assertEqual(separate.kwargs["payload"]["content"], actual_id)
+        self.assertEqual(separate.kwargs["payload"]["content"], f"**Instagram公開済み**\n{permalink}")
+
+    def test_standalone_posts_only_the_confirmed_link_once(self):
+        from hashlib import sha256
+        from json import dumps
+
+        key = "2026-12-19-vacant-homes"
+        url = "https://www.instagram.com/reel/ConfirmedExample/"
+        receipt = dumps({"status": "published", "media_id": "18083340192043518", "url": url}).encode()
+        digest = sha256(receipt).hexdigest()
+
+        class Store:
+            manifest = {"files": {f"publishing/standalone-publications/{key}/published.json": {"sha256": digest}}}
+            revision = 1
+
+            def state(self):
+                return self.manifest, self.revision
+
+            def blob(self, identifier):
+                if identifier != digest:
+                    raise AssertionError("unexpected blob")
+                return receipt
+
+            def store_state(self, manifest, revision):
+                if revision != self.revision:
+                    raise AssertionError("stale fixture revision")
+                self.manifest = manifest
+                self.revision += 1
+
+        store = Store()
+        response = {"id": "1579045804511854888", "channel_id": THREAD}
+        with (
+            patch("instagram_discord.discord_connection", return_value=("https://discord.example/webhook", {})),
+            patch("instagram_discord.discord_request", return_value=(200, response)) as send,
+        ):
+            sent = notify_standalone(store, key, published=True)
+            repeated = notify_standalone(store, key, published=True)
+        self.assertEqual(sent["status"], "sent")
+        self.assertEqual(sent, repeated)
+        send.assert_called_once()
+        self.assertEqual(send.call_args.kwargs["payload"]["content"], f"**Instagram公開済み**\n{url}")
 
 
 if __name__ == "__main__":

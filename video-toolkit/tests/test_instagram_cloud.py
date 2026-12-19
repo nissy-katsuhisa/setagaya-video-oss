@@ -233,7 +233,7 @@ class CloudPipeline(unittest.TestCase):
         with self.assertRaises(ValueError):
             narration_settings(self.local, "suginami-2026-12-09", "gemini")
 
-    def test_discord_queues_only_ready_videos_and_reads_the_approved_script(self):
+    def test_discord_queues_completed_videos_before_review_and_reads_the_hashed_script(self):
         from instagram_production import sha256
 
         topics = self.local / "publishing/suginami-topics.json"
@@ -250,12 +250,13 @@ class CloudPipeline(unittest.TestCase):
                 {"kind": "explanation", "narration_text": "議会で説明された内容です。"}]})
             video = plan.parent / "final.mp4"
             video.write_bytes(b"approved video")
-            db.execute("UPDATE plans SET status='ready', review_json='{}', artifact_json=? WHERE id=?",
+            db.execute("UPDATE plans SET status='review', review_json=NULL, artifact_json=? WHERE id=?",
                        (json.dumps({"plan_sha256": sha256(plan), "video": video.name,
                                     "video_sha256": sha256(video)}), plan_id))
         result = save(self.local, self.store, initialize=True)
         [notice] = self.store.manifest["discord_ready"]
         self.assertEqual(notice["plan_id"], plan_id)
+        self.assertTrue(notice["review_pending"])
         self.assertEqual(notice["summary"], "議会で説明された内容です。")
         self.assertIn("議会で説明された内容です。", notice["caption"])
         self.assertFalse(notice["caption_is_published"])
@@ -273,6 +274,7 @@ class CloudPipeline(unittest.TestCase):
 
         published_id = "18083340192043518"
         with ledger(self.local / LEDGER) as db:
+            db.execute("UPDATE plans SET status='ready', review_json='{}' WHERE id=?", (plan_id,))
             sync(db, [{"media_id": published_id, "published_at": "2026-12-09T09:00:00+00:00",
                        "title": "実際の投稿文章\n\n#杉並区"}])
             bind(db, plan_id, published_id, datetime(2026, 12, 10, tzinfo=timezone.utc))
