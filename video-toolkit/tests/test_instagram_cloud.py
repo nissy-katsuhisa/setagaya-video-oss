@@ -8,6 +8,8 @@ from unittest.mock import Mock, patch
 
 from instagram_cloud import Conflict, LEDGER, local_receipts, normalized_receipt, restore, save
 from instagram_discord import approved_attachment
+from instagram_publish import approved_v2
+from suginami_reel_v2 import OPUS, STYLE
 from instagram_ledger import bind, ledger, sync
 from instagram_planning import register
 from instagram_production import sha256, write_json
@@ -225,6 +227,19 @@ class CloudPipeline(unittest.TestCase):
         self.assertEqual(candidate(self.store, manifest, self.second, day),
                          (plan_id, "承認された投稿文", b"exact reviewed video"))
         self.assertIsNone(candidate(self.store, manifest, self.second, date(2026, 12, 13)))
+        self.assertIsNone(candidate(self.store, manifest, self.second, day, v2_only=True))
+
+    def test_v2_gate_requires_a_matching_completed_model_record(self):
+        artifact = {"production_style": STYLE}
+        plan = {"production_style": STYLE, "authorship": {
+            "requested_model": OPUS, "actual_models": [OPUS], "completed": True,
+        }}
+        self.assertTrue(approved_v2(artifact, plan))
+        self.assertFalse(approved_v2({}, plan))
+        self.assertFalse(approved_v2(artifact, {"production_style": STYLE}))
+        self.assertFalse(approved_v2(artifact, plan | {"authorship": {"requested_model": OPUS,
+                                                                    "actual_models": [OPUS], "completed": False}}))
+
 
     def test_both_videos_keep_the_same_narration_voice(self):
         profile = narration_settings(self.local, "suginami-2026-12-09", "openjtalk")

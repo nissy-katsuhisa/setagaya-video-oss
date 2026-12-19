@@ -198,7 +198,7 @@ mountReelCalendar(document.getElementById("reel-calendar"), data.hypotheses);
 2. 制作の会話履歴を継承しないサブエージェントに、一般質問通告と会議録の質問・答弁の直リンク、審査依頼、完成MP4のパスを渡す。審査担当は資料を自分で開き、通告との議題・質問者・会議日の一致、会議録との質問・答弁の意味や条件の一致、制作条件、再生、音声・字幕、出典と権利を確認する。
 3. 審査結果は `reviewer`、`plan_sha256`、`video_sha256`、`checks.official_facts`、`checks.treatment`、`checks.playback`、`notes` に加え、`checks.question_notice` と `checks.official_minutes` を真偽値で記録する。制作担当は `python video-toolkit/instagram_run.py review 計画ID local/…/review.json` で版を照合して記録する。両資料を含む確認がすべて通った版に `publication-handoff.json` が発行される。 `instagram_cloud.py --secret-stdin save` で非公開R2に引き渡す。
 
-18:00（日本時間）のタスクで `python video-toolkit/instagram_publish.py --from-date YYYY-MM-DD` を実行する。Sites のサービス認証は標準入力の1行で、Meta のアクセスは `INSTAGRAM_PUBLISH_ACCESS_TOKEN` で渡す。`--from-date` を省略すると Meta の接続と投稿権限の照会になる。投稿用の MP4 は審査前に5,800,000バイト以内に書き出す。公開タスクは、当日の審査済み動画と投稿文を照合して最大1本を AI 情報ラベル付きで公開し、Meta で確認した投稿 ID を非公開 R2 に記録する。投稿の実行記録があるときは公開一覧を照合し、同日の再送を止める。
+18:00（日本時間）のタスクで `python video-toolkit/instagram_publish.py --v2-only --from-date YYYY-MM-DD` を実行する。Sites のサービス認証は標準入力の1行で、Meta のアクセスは `INSTAGRAM_PUBLISH_ACCESS_TOKEN` で渡す。`--from-date` を省略すると Meta の接続と投稿権限の照会になる。投稿用の MP4 は審査前に5,800,000バイト以内に書き出す。公開タスクは、当日の審査済み動画と投稿文を照合して最大1本を AI 情報ラベル付きで公開し、Meta で確認した投稿 ID を非公開 R2 に記録する。投稿の実行記録があるときは公開一覧を照合し、同日の再送を止める。
 
 公開の確定後、同じ実行で `python video-toolkit/instagram_followup.py --plan-id 計画ID` を呼ぶ。Sites のサービス認証は標準入力の1行で渡す。既存の定期タスクが非公開 R2 から取得する同一コードの SHA-256 は `5991d8636d8e410c9613248b4567100ca1f8363c4c79b1706dad8924f15c5fc9`。この処理は非公開 R2 の公開記録と本番 D1 の投稿 ID・公開日が一致してから、台帳、ダッシュボード、Discord を更新する。D1 への到着を待つ結果は、次回09:30の同期・評価で照合し、確認できた最新の実測を反映する。
 
