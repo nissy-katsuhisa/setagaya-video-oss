@@ -126,7 +126,7 @@ mountReelCalendar(document.getElementById("reel-calendar"), data.hypotheses);
 
 1. 新しい作業領域でリポジトリの `main` を開き、`python -m pip install -r video-toolkit/requirements-collect.txt -r video-toolkit/requirements.txt` で依存関係を用意する。
 2. [杉並区議会の一般質問通告](https://www.city.suginami.tokyo.jp/kugikai/kaigi/daihyouippan/index.html) から候補を選ぶ。[本会議の会議録](https://suginami.gijiroku.com/voices/voices/g08v_viewh.asp) で同じ会議日・質問者・議題を探し、区の答弁まで照合する。会議録がまだ出ていない議題は保留し、会議録がある回から異なる未使用の議題を探す。会議録の発言ごとのリンクには `FINO` と `HUID` を含める。以前の計画や公開済みの議題と重複しないことも確認する。
-3. 下記形式の候補JSONを共有対象の `local/` の外に置き、`python video-toolkit/instagram_run.py --secret-stdin cycle --anchor YYYY-MM-DD --minutes-topics 候補JSON` を実行する。共有状態を復元し、本番D1の同期と評価を行う。新規計画の日に確認済みの未使用候補が2件あれば `cycle.planning.status` は `waiting_for_hypothesis` となり、提案用の `context` を返す。担当モデルは主指標、計測、前回の結果、参考リール、題材を使い、2本に再現できる変更を一つ提案する。同じコマンドに `--hypothesis 提案JSON` を追加して台帳に登録する。登録済みの同日枠はそのまま使う。候補が不足する日は確認済みの候補だけを渡し、既存の制作と評価を続ける。
+3. 下記形式の候補JSONを共有対象の `local/` の外に置き、`python video-toolkit/instagram_run.py --secret-stdin cycle --anchor YYYY-MM-DD --minutes-topics 候補JSON` を実行する。共有状態を復元し、本番D1の同期と評価を行う。新規計画の日に確認済みの未使用候補が2件あれば `cycle.planning.status` は `waiting_for_hypothesis` となり、提案用の `context` を返す。担当モデルは主指標、前回の結果、参考リール、`context.topics` の質問・答弁の抜粋を読む。`context.content_examples` には直近60日間の公開確認済み動画から、想定視聴者・冒頭の一言・答えが出る秒数・視聴後に分かることと、同じ取得元・主指標の24時間後と72時間後の実測が最大6本分入る。計測窓の値がない場合は記録が省略される。題材の違いも考慮し、2本の視聴者にとって意味があり、両方で同じように再現できる変更を一つ提案する。同じコマンドに `--hypothesis 提案JSON` を追加して台帳に登録する。登録済みの同日枠はそのまま使う。候補が不足する日は確認済みの候補だけを渡し、既存の制作と評価を続ける。
 4. 日付が当日以降で、一般質問通告と会議録の質問・答弁が登録された `work` の `produce` を処理する。新作には学校健診リールと同じ [杉並リールV2](.claude/skills/suginami-reel-v2/SKILL.md) を使う。公式会議録に基づく台本と確定済みのGemini Charon音声を用意し、WindowsのClaude CodeでClaude Opus 5.5を使って全編のThree.jsシーンを制作する。両方に同じ実験条件と音声設定を適用する。下記のV2引き渡しを使い、審査済みの計画はその版を引き継ぐ。
 5. 完成した動画は `review-request.json` とともに `instagram_cloud.py --secret-stdin save` で非公開R2へ保存する。引用確定前なら確認メモと出典の候補を保存する。
 
@@ -174,11 +174,17 @@ mountReelCalendar(document.getElementById("reel-calendar"), data.hypotheses);
   "narration_voice": {"model": "gemini-3.8-flash-tts", "voice": "Charon", "tempo": 1.2},
   "change": {"variable": "hook_caption_color", "from": "white", "to": "yellow"},
   "treatment_evidence": [{"start_s": 0.2, "end_s": 2.5, "description": "冒頭の問いの字幕を黄色で表示"}],
+  "content_profile": {
+    "audience": "杉並区立学校の児童生徒と保護者",
+    "opening_line": "学校で困ったとき、どこに相談する？",
+    "answer_at_s": 7.5,
+    "takeaway": "相談先を記したカードの確認方法が分かる"
+  },
   "credits": "BGM・書体・素材の権利表記"
 }
 ```
 
-`change` には `production.json` の `change` をそのまま入れる。投稿文案は見出しと要点1〜2文に絞る。公開用の投稿文には会議録名・会議日・質問者、AI音声と必要な権利表記が追加される。一般質問通告と質問・答弁の直リンクは非公開の出典記録と審査に使用する。審査では `treatment_evidence` の時刻を完成動画と照合する。
+`change` には `production.json` の `change` をそのまま入れる。投稿文案は見出しと要点1〜2文に絞る。公開用の投稿文には会議録名・会議日・質問者、AI音声と必要な権利表記が追加される。一般質問通告と質問・答弁の直リンクは非公開の出典記録と審査に使用する。`content_profile` は実際に完成した映像と音声を基に書く。`opening_line` は視聴者に示した実際の冒頭の一言、`answer_at_s` は冒頭の問いへの具体的な答えが画面またはナレーションで初めて伝わる再生時刻（秒）。審査では `treatment_evidence` とこの4項目を完成動画と照合する。
 
 ### 審査済みの投稿予約をV2で更新する
 
@@ -196,7 +202,7 @@ mountReelCalendar(document.getElementById("reel-calendar"), data.hypotheses);
 
 1. 制作担当は `review-request.json` と完成ファイルを非公開R2に保存する。前回から残っている審査待ちのうち、投稿計画日が当日以降で一般質問通告と公式会議録の出典がそろった完成品も対象にする。
 2. 制作の会話履歴を継承しないサブエージェントに、一般質問通告と会議録の質問・答弁の直リンク、審査依頼、完成MP4のパスを渡す。審査担当は資料を自分で開き、通告との議題・質問者・会議日の一致、会議録との質問・答弁の意味や条件の一致、制作条件、再生、音声・字幕、出典と権利を確認する。
-3. 審査結果は `reviewer`、`plan_sha256`、`video_sha256`、`checks.official_facts`、`checks.treatment`、`checks.playback`、`notes` に加え、`checks.question_notice` と `checks.official_minutes` を真偽値で記録する。制作担当は `python video-toolkit/instagram_run.py review 計画ID local/…/review.json` で版を照合して記録する。両資料を含む確認がすべて通った版に `publication-handoff.json` が発行される。 `instagram_cloud.py --secret-stdin save` で非公開R2に引き渡す。
+3. 審査結果は `reviewer`、`plan_sha256`、`video_sha256`、`checks.official_facts`、`checks.treatment`、`checks.playback`、`notes` に加え、`checks.question_notice` と `checks.official_minutes` を真偽値で記録する。審査依頼に `content_profile` がある場合は4項目を完成動画と照合し、`checks.content_profile` を真偽値で記録する。制作担当は `python video-toolkit/instagram_run.py review 計画ID local/…/review.json` で版を照合して記録する。両資料を含む確認がすべて通った版に `publication-handoff.json` が発行される。 `instagram_cloud.py --secret-stdin save` で非公開R2に引き渡す。
 
 18:00（日本時間）のタスクで `python video-toolkit/instagram_publish.py --v2-only --from-date YYYY-MM-DD` を実行する。Sites のサービス認証は標準入力の1行で、Meta のアクセスは `INSTAGRAM_PUBLISH_ACCESS_TOKEN` で渡す。`--from-date` を省略すると Meta の接続と投稿権限の照会になる。投稿用の MP4 は審査前に5,800,000バイト以内に書き出す。公開タスクは、当日の審査済み動画と投稿文を照合して最大1本を AI 情報ラベル付きで公開し、Meta で確認した投稿 ID を非公開 R2 に記録する。投稿の実行記録があるときは公開一覧を照合し、同日の再送を止める。
 

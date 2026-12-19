@@ -199,4 +199,8 @@ def review_passes(artifact, folder, report):
         required += ("question_notice", "official_minutes")
         if any(type(checks.get(key)) is not bool for key in required):
             raise ValueError("一般質問通告と公式会議録の両方の確認結果を記録してください")
+    if approved_video_plan(folder, artifact).get("content_profile") is not None:
+        required += ("content_profile",)
+        if type(checks.get("content_profile")) is not bool:
+            raise ValueError("完成動画の内容記録と時刻の照合結果を記録してください")
     return all(checks[key] for key in required)

@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from instagram_d1 import ACCOUNT, METRICS, reel_url
 from instagram_ledger import JST, MINIMUM, THRESHOLDS, WINDOWS, baseline, encode, iso, transaction
+from instagram_content import content_examples
 from instagram_treatment import proposal_text, proposed_change
 
 CYCLE_DAYS = 2
@@ -135,7 +136,10 @@ def topics_for_cycle(db, topics, cycle):
         urls = topic["sources"]
         if not isinstance(urls, list) or not urls:
             raise ValueError(f"議題に公式資料のURLを指定してください（{key}）")
-        selected.append({"topic_id": key, "title": title, "sources": [official_url(url, "suginami") for url in urls]})
+        selection = {"topic_id": key, "title": title, "sources": [official_url(url, "suginami") for url in urls]}
+        if "official_summary" in topic:
+            selection["official_summary"] = topic["official_summary"]
+        selected.append(selection)
         seen.add(key)
         if len(selected) == 2:
             return selected
@@ -159,7 +163,8 @@ def interpret_proposal(proposal, cycle, metric, library):
     return change, reference, hypothesis, why
 
 
-def register(db, now, topics_file, reference_dir, anchor=None, *, proposal=None, require_proposal=False):
+def register(db, now, topics_file, reference_dir, anchor=None, *, proposal=None, require_proposal=False,
+             publishing=None):
     date = now.astimezone(JST).date()
     cycle = date.isoformat()
     with transaction(db):
@@ -201,6 +206,7 @@ def register(db, now, topics_file, reference_dir, anchor=None, *, proposal=None,
                                 "threshold": THRESHOLDS[metric], "measurement": rationale,
                                 "baseline": [{key: post.get(key) for key in ("title", "checkpoints")}
                                              for post in history],
+                                "content_examples": content_examples(db, now, publishing, metric, source),
                                 "references": library, "topics": topics, "policy": policy}}
         if proposal is None:
             variable, reference = select_change(db, metric, library, feedback)

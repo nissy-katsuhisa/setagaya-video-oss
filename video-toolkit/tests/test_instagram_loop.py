@@ -1,6 +1,7 @@
 """Exercise the Cloud improvement loop with private temporary state and synthetic metrics."""
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256 as digest
 import json
 from pathlib import Path
 import sqlite3
@@ -105,6 +106,35 @@ class ImprovementLoop(unittest.TestCase):
         checks = cohorts["hook_skip_rate", "instagram_graph"][0]["checkpoints"]
         self.assertEqual(checks["24"]["value"], 0)
         self.assertEqual(checks["72"]["value"], 11)
+
+    def test_hypothesis_uses_content_from_confirmed_publications_and_same_source(self):
+        published = NOW - 7 * DAY
+        profile = {"audience": "保護者", "opening_line": "学校で困ったら？",
+                   "answer_at_s": 7.5, "takeaway": "相談先が分かる"}
+        video_hash = "a" * 64
+        publishing = self.folder / "publishing"
+        for media_id in ("1234", "5678", "9012"):
+            folder = publishing / "standalone-publications" / media_id
+            folder.mkdir(parents=True)
+            receipt = json.dumps({"status": "published", "media_id": media_id, "video_sha256": video_hash}).encode()
+            (folder / "published.json").write_bytes(receipt)
+            (folder / "content-profile.json").write_text(json.dumps({
+                "media_id": media_id, "receipt_sha256": digest(receipt).hexdigest() if media_id != "9012" else "b" * 64,
+                "video_sha256": video_hash, "duration_seconds": 20, "title": "公式会議録の要点",
+                "content_profile": profile,
+            }))
+        sync(self.db, [data("1234", published, 24, skip=0, reach=None),
+                       data("1234", published, 72, reach=None, source="different"),
+                       data("5678", published, 24, skip=None, reach=None),
+                       data("5678", published, 72, skip=19, reach=None),
+                       data("9012", published, 24, reach=None), data("9012", published, 72, reach=None)])
+        result = register(self.db, NOW, self.topics, self.references, require_proposal=True, publishing=publishing)
+        self.assertEqual(result["status"], "waiting_for_hypothesis")
+        examples = {example["media_id"]: example for example in result["context"]["content_examples"]}
+        self.assertEqual(examples.keys(), {"1234", "5678"})
+        self.assertEqual(examples["1234"]["content"], profile)
+        self.assertEqual({k: v["value"] for k, v in examples["1234"]["checkpoints"].items()}, {"24": 0})
+        self.assertEqual({k: v["value"] for k, v in examples["5678"]["checkpoints"].items()}, {"72": 19})
 
     def test_worker_schema_uses_graph_identity_and_matching_snapshot_keys(self):
         with sqlite3.connect(":memory:") as d1:

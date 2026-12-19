@@ -1,10 +1,11 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
-from instagram_ledger import JST, ledger
+from instagram_content import content_examples
+from instagram_ledger import JST, bind, ledger, sync
 from instagram_planning import instructions, register
 from instagram_production import read_json, review, sha256, write_json
 from instagram_run import locations, work_orders
@@ -44,7 +45,10 @@ class ReelV2Tests(unittest.TestCase):
                 plan_id = plan["plan_id"]
                 package = local / "editorial" / plan_id / "v2"
                 write_json(package / "evidence.json", evidence)
+                profile = {"audience": "保護者", "opening_line": "どこに相談できますか？",
+                           "answer_at_s": 0.6, "takeaway": "相談窓口が分かる"}
                 write_json(package / "package.json", {
+                    "content_profile": profile,
                     "title": "子育て相談のテスト", "credits": "Three.js MIT",
                     "narration_voice": VOICE, "change": plan["change"],
                     "treatment_evidence": [{"start_s": 0, "end_s": 0.9, "description": "冒頭字幕"}],
@@ -70,15 +74,21 @@ class ReelV2Tests(unittest.TestCase):
                 folder = production / plan_id
                 self.assertEqual(sha256(folder / "final.mp4"), artifact["video_sha256"])
                 work_orders(db, production)
-                self.assertEqual(read_json(folder / "review-request.json")["artifact"], artifact)
+                request = read_json(folder / "review-request.json")
+                self.assertEqual(request["artifact"], artifact)
+                self.assertEqual(request["content_profile"], profile)
                 checks = dict.fromkeys(("official_facts", "treatment", "playback", "question_notice", "official_minutes"), True)
                 report = artifact | {"reviewer": "independent", "checks": checks, "notes": "fixture"}
+                with self.assertRaisesRegex(ValueError, "内容記録"):
+                    review(db, plan_id, production, report)
+                checks["content_profile"] = True
                 self.assertEqual(review(db, plan_id, production, report)["status"], "ready")
                 handoff = work_orders(db, production)["ready"][0]
                 self.assertIn("出典　杉並区議会 会議録（2026年5月26日・テスト議員）", handoff["caption"])
                 self.assertNotIn("https://", handoff["caption"])
                 saved = read_json(folder / "video-plan.json")
                 self.assertEqual(saved["source_evidence"], evidence)
+                self.assertEqual(saved["content_profile"], profile)
                 self.assertEqual(saved["instagram_experiment"]["sources"], plan["sources"])
                 self.assertIn("AI合成音声", handoff["caption"])
                 self.assertEqual(artifact["video_sha256"], handoff["sha256"])
@@ -110,6 +120,16 @@ class ReelV2Tests(unittest.TestCase):
                 self.assertIn("差し替えた投稿文", updated["caption"])
                 archived = Path(staged["review_request"]).parent / "previous-approval/publication-handoff.json"
                 self.assertEqual(read_json(archived), handoff)
+
+                sync(db, [{"media_id": "1234", "published_at": now.isoformat(),
+                           "observed_at": (now + timedelta(hours=24)).isoformat(),
+                           "source": "graph", "hook_skip_rate": 38}])
+                later = now + timedelta(days=2)
+                self.assertEqual(content_examples(db, later, local / "publishing", "hook_skip_rate", "graph"), [])
+                bind(db, plan_id, "1234", later)
+                examples = content_examples(db, later, local / "publishing", "hook_skip_rate", "graph")
+                self.assertEqual(examples[0]["content"], profile)
+                self.assertEqual(examples[0]["checkpoints"]["24"]["value"], 38)
 
 
 if __name__ == "__main__":

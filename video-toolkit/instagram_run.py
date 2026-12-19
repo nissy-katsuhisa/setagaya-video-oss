@@ -45,7 +45,11 @@ def work_orders(db, root):
         write_json(folder / "production.json", entry)
         if row["status"] == "review":
             artifact = json.loads(row["artifact_json"])
-            write_json(folder / "review-request.json", entry | {"artifact": artifact})
+            request = entry | {"artifact": artifact}
+            plan = approved_video_plan(folder, artifact)
+            if "content_profile" in plan:
+                request["content_profile"] = plan["content_profile"]
+            write_json(folder / "review-request.json", request)
             open_.append({"plan_id": row["id"], "action": "independent_review"})
         elif row["status"] == "ready":
             artifact = json.loads(row["artifact_json"])
@@ -88,7 +92,8 @@ def cloud_cycle(local, store, *, refresh=True, anchor=None, minutes_topics=None,
     args = SimpleNamespace(command="cycle", topics=queue, references=local / "reel-analysis", anchor=anchor,
                            receipts=local / "publishing" / "instagram-publications", d1_api=True,
                            wrangler_database=None, wrangler_config=None, d1_query=None, site_checkout=None,
-                           hypothesis=hypothesis, require_hypothesis=minutes_topics is not None)
+                           hypothesis=hypothesis, require_hypothesis=minutes_topics is not None,
+                           content_root=local / "publishing")
     with ledger(database) as db:
         outcome = run(db, args, datetime.now(timezone.utc))
         work = work_orders(db, production)
