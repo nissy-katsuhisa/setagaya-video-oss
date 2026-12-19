@@ -317,6 +317,14 @@ def main():
         else:
             store = Storage(sys.stdin.readline().rstrip("\r\n"))
             result = publish_today(api, store, datetime.now(JST), args.from_date)
+            if result["status"] in {"published", "already_published"}:
+                from instagram_discord import notify_published_plan
+
+                try:
+                    delivery = notify_published_plan(store, api, result["plan_id"])
+                    result["discord"] = {"status": delivery["status"]}
+                except (OSError, ValueError, KeyError, URLError):
+                    result["discord"] = {"status": "pending"}
         print(json.dumps(result, ensure_ascii=False), flush=True)
     except (ValueError, OSError, URLError, sqlite3.Error, KeyError) as error:
         cli.exit(1, f"杉並リールのAPI投稿を確認できません。{error}\n")

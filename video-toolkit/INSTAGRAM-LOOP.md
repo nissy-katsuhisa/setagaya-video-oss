@@ -213,9 +213,13 @@ python video-toolkit/instagram_cloud.py --secret-stdin publication 計画ID --pe
 
 ## Discord の動画完成通知
 
-Discord の「Nissy(携帯)のサーバー → その他 → システム」に、独立審査済みの動画を保存したときだけ通知する。動画付きの通知には投稿文章・仮説・投稿日時を表示する。公開前は審査済みプランから作った投稿文案と予定日を表示し、時刻の確定前は未確定と表示する。投稿する側は `publication-handoff.json` の `caption` を参照する。公開後はD1で確認した実際の投稿文と公開日時（JST）を表示し、Instagramの投稿IDだけを同じスレッドに別メッセージで一度送る。フォーラム本体の「チャンネル編集 → 連携サービス → ウェブフック」で専用Webhookを用意し、コピーしたURLを所有者向けの [Discord通知設定](https://suginami-reels-insights.nissy-fortst.chatgpt.site/internal/discord) に貼る。秘密は暗号化して非公開R2に保存する。Codex Cloudから `python video-toolkit/instagram_cloud.py --secret-stdin discord --verify-only` を実行すると、Discordを照会して「その他」フォーラムのWebhookと確認する。設定と接続確認ではDiscordへの投稿は発生しない。
+Discord の「Nissy(携帯)のサーバー → その他 → システム」の既存スレッドに、完成MP4を非公開R2へ保存した時点で、動画付きの制作完了通知を送る。独立審査前の通知にはその状態を表示する。公開がMeta公式APIで確定したら、同じスレッドへInstagramのリールURLを別メッセージで送る。D1の計測は従来の同期で取り込む。公開リンクの通知はD1の計測到着とは別に処理する。
 
-定期タスクが共有状態を保存してから、Codex Cloudが指定の既存スレッドに返信する。審査済みファイルのSHA-256を照合し、そのMP4をメッセージに添付する。20 MiBを超える場合はDiscord視聴用のH.264版を作り、元のMP4は非公開R2に保持する。アップロードがHTTP 413で拒否された場合は、9.5 MB以下の視聴用コピーで一度だけ再試行する。MP4を確認できない場合は `video_pending` として扱い、次回の保存で未送信分を確認する。
+日付指定の単発投稿を制作した場合は、完成MP4と投稿文を非公開R2へ保存し、`publishing/standalone-publications/リリースキー/creation.json` に `key`、`jst_date`、`jst_time`、`title`、`video_chunks`、`video_sha256`、`caption_sha256` を記録する。`python video-toolkit/instagram_cloud.py --secret-stdin discord --standalone-created リリースキー` で完成動画を通知する。既に予約済みの単発動画は審査済みリリースから通知できる。単発公開の既存スクリプトが `published` または `already_published` を返したら、同じ実行で `python video-toolkit/instagram_cloud.py --secret-stdin discord --standalone-published リリースキー` を呼ぶ。ハッシュを確認した公開記録からリンクを読み、同じ公開リンクは一度だけ通知する。公開後にリンク通知が確定しなかった単発枠は、次回の保存でも既存の公開記録と通知記録を照合する。
+
+フォーラムの専用Webhookは [Discord通知設定](https://suginami-reels-insights.nissy-fortst.chatgpt.site/internal/discord) で管理する。秘密は暗号化して非公開R2に保存する。`python video-toolkit/instagram_cloud.py --secret-stdin discord --verify-only` では送信先を照会する。
+
+定期タスクが共有状態を保存してから、Codex Cloudが指定の既存スレッドに返信する。保存した完成ファイルのSHA-256を照合し、そのMP4をメッセージに添付する。20 MiBを超える場合はDiscord視聴用のH.264版を作り、元のMP4は非公開R2に保持する。アップロードがHTTP 413で拒否された場合は、9.5 MB以下の視聴用コピーで一度だけ再試行する。MP4を確認できない場合は `video_pending` として扱い、次回の保存で未送信分を確認する。
 
 CloudとSites間では一時鍵でWebhookを暗号化して受け渡し、Cloudがメモリで開く。送信済みの計画IDは再送を防ぐ。Discordの応答が不明な場合は `delivery_uncertain` とし、投稿された可能性があるため自動再送を止める。
 

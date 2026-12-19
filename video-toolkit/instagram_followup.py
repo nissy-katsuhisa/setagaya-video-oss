@@ -26,7 +26,7 @@ def finished_reel(store, day, plan_id):
         raise ValueError("共有台帳が未初期化です")
     ready = {
         item["plan_id"]: item for item in manifest.get("discord_ready", [])
-        if item.get("planned_date") == day.isoformat()
+        if item.get("planned_date") == day.isoformat() and not item.get("review_pending")
         and PLAN.fullmatch(item.get("plan_id") or "")
         and (plan_id is None or item["plan_id"] == plan_id)
     }
