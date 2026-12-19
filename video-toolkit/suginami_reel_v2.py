@@ -11,6 +11,7 @@ import sys
 import tempfile
 
 from instagram_planning import read_json
+from instagram_content import validate_content_profile
 from instagram_ledger import JST, encode, transaction
 from instagram_production import (
     plan_lock, production_artifact, record_render, require_unpublished, review_passes,
@@ -85,6 +86,7 @@ def package_plan(package, instruction):
     if len(caption) > 2200:
         raise ValueError("出典・AI音声の表記も含めて投稿文を2200文字以内にしてください")
     duration = media_duration(package)
+    content = validate_content_profile(metadata.get("content_profile"), duration)
     details = metadata.get("treatment_evidence")
     if not isinstance(details, list) or not details or any(
         not isinstance(item, dict) or type(item.get("start_s")) not in (int, float)
@@ -98,6 +100,7 @@ def package_plan(package, instruction):
             "production_style": STYLE, "narration_voice": VOICE, "authorship": authorship,
             "music_and_map_credits": credits, "post_caption": caption,
             "instagram_experiment": instruction, "treatment_evidence": details,
+            "duration_seconds": duration, "content_profile": content,
             "scenes": [{"kind": "explanation", "narration_text": narration}]}
 
 
@@ -179,6 +182,7 @@ def stage_replacement(db, local, plan_id, producer, *, now=None):
         request = {
             "plan_id": plan_id, "planned_date": instruction["planned_date"], "artifact": artifact,
             "replaces": current, "caption_sha256": sha256_bytes(plan["post_caption"].encode()).hexdigest(),
+            "content_profile": plan["content_profile"],
         }
         destination = versions / candidate
         destination.mkdir()

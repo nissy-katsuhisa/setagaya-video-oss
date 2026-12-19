@@ -134,7 +134,8 @@ def run(db, args, now):
         try:
             result["planning"] = register(db, now, args.topics, args.references, args.anchor,
                                           proposal=getattr(args, "hypothesis", None),
-                                          require_proposal=getattr(args, "require_hypothesis", False))
+                                          require_proposal=getattr(args, "require_hypothesis", False),
+                                          publishing=getattr(args, "content_root", None))
         except TopicsUnavailable as error:
             result["planning"] = {"status": "waiting_for_topics", "reason": str(error)}
         except InvalidHypothesis as error:

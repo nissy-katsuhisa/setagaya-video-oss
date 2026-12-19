@@ -61,5 +61,8 @@ def verified_topics(document):
         heading = evidence["agenda_heading"].strip()
         title_key = "".join(heading.split())
         digest = hashlib.sha256(f"{meeting}/{speech}/{title_key}".encode()).hexdigest()[:16]
-        topics.append({"topic_id": f"minutes-{digest}", "title": heading, "sources": urls})
+        topics.append({"topic_id": f"minutes-{digest}", "title": heading, "sources": urls,
+                       "official_summary": {"meeting_date": evidence["meeting_date"],
+                                            "question_excerpt": text_field(evidence["question"], "quote"),
+                                            "answer_excerpt": text_field(evidence["answer"], "quote")}})
     return topics
