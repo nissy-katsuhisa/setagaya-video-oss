@@ -1,5 +1,6 @@
 """Send reel completion and publication notifications to the existing Discord thread."""
 from base64 import b64encode
+from datetime import datetime
 from hashlib import sha256
 import json
 import math
@@ -12,6 +13,9 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
+
+from instagram_ledger import JST
+from suginami_reel_v2 import STYLE
 
 AGENT = "DiscordBot (https://suginami-reels-insights.nissy-fortst.chatgpt.site, 1.0)"
 THREAD = "1579034801950949436"
@@ -165,8 +169,9 @@ def approved_attachment(store, manifest, plan_id, directory):
     item = next((row for row in manifest.get("discord_ready", []) if row.get("plan_id") == plan_id), {})
     key = f"publishing/experiments/{plan_id}/final.mp4"
     file = manifest.get("files", {}).get(key)
-    if not file or file.get("sha256") != item.get("video_sha256") or not item.get("video_sha256"):
-        raise ValueError("審査済みMP4を共有台帳で確認できません")
+    if (item.get("production_style") != STYLE or not file
+            or not item.get("video_sha256") or file.get("sha256") != item["video_sha256"]):
+        raise ValueError("通知用の完成V2動画を共有台帳で確認できません")
     materialize(directory, {"files": {key: file}}, store)
     source = directory / (plan_id + ".mp4")
     (directory / key).replace(source)
@@ -218,7 +223,7 @@ def text_pages(text, limit):
 
 
 def posting_message(item):
-    from instagram_ledger import JST, time as ledger_time
+    from instagram_ledger import time as ledger_time
 
     published_at = item.get("published_at")
     if published_at:
@@ -468,10 +473,12 @@ def notify_discord(store, *, verify_only=False):
     manifest = store.state()[0] or {}
     items = {item["plan_id"]: item for item in manifest.get("discord_ready", [])}
     video_pending = set()
+    today = datetime.now(JST).date().isoformat()
     for plan in waiting:
-        if plan not in items:
+        item = items.get(plan, {})
+        planned_date = item.get("planned_date")
+        if item.get("production_style") != STYLE or not isinstance(planned_date, str) or planned_date < today:
             continue
-        item = items[plan]
         payload = posting_message(item)
         with tempfile.TemporaryDirectory() as tmp:
             try:

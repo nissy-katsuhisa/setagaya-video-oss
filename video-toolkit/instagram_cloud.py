@@ -19,6 +19,7 @@ from instagram_d1 import ACCOUNT, reel_url
 from instagram_sites import cards
 from instagram_production import approved_video_plan, posting_caption, write_json
 from instagram_treatment import CAPTION_NAMES
+from suginami_reel_v2 import STYLE, approved_v2
 
 ORIGIN = "https://suginami-reels-insights.nissy-fortst.chatgpt.site"
 ROOTS = ("publishing", "editorial", "collection", "reel-analysis", "assets")
@@ -209,8 +210,9 @@ def discord_ready(db, root, indexed):
                   "published_at": row["published_at"], "instagram_post_id": row["instagram_post_id"],
                   "instagram_url": row["permalink"], "review_pending": row["status"] == "review"}
         video = indexed.get(f"publishing/experiments/{row['id']}/final.mp4")
-        if video and artifact.get("video") == "final.mp4" and artifact.get("video_sha256") == video["sha256"]:
-            notice["video_sha256"] = video["sha256"]
+        if (approved_v2(artifact, approved) and video and artifact.get("video") == "final.mp4"
+                and artifact.get("video_sha256") == video["sha256"]):
+            notice.update(production_style=STYLE, video_sha256=video["sha256"])
         notifications.append(notice)
     return notifications
 

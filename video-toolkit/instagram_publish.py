@@ -21,7 +21,7 @@ from instagram_cloud import LEDGER, PLAN, NoRedirect, Storage, materialize, norm
 from instagram_d1 import ACCOUNT, reel_url
 from instagram_production import approved_video_plan, posting_caption
 from instagram_video import MAX_UPLOAD_BYTES
-from suginami_reel_v2 import OPUS, STYLE
+from suginami_reel_v2 import STYLE, approved_v2
 
 
 GRAPH = "https://graph.facebook.com/v27.0"
@@ -140,14 +140,6 @@ def digest(data):
 
 def extract(store, manifest, root, names):
     materialize(root, {"files": {name: manifest["files"][name] for name in names}}, store)
-
-
-def approved_v2(artifact, plan):
-    authorship = plan.get("authorship") or {}
-    return (artifact.get("production_style") == STYLE == plan.get("production_style")
-            and authorship.get("requested_model") == OPUS
-            and authorship.get("actual_models") == [OPUS]
-            and authorship.get("completed") is True)
 
 
 def candidate(store, manifest, root, day, *, v2_only=False):

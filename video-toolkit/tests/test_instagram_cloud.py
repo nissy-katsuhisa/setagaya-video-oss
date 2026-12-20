@@ -261,17 +261,34 @@ class CloudPipeline(unittest.TestCase):
             experiment = register(db, now, topics, self.local / "reel-analysis")["experiment_id"]
             plan_id = experiment + "-1"
             plan = self.local / "publishing" / "experiments" / plan_id / "video-plan.json"
-            write_json(plan, {"title": "審査済みの題名", "scenes": [
-                {"kind": "explanation", "narration_text": "議会で説明された内容です。"}]})
+            script = {"title": "審査用の題名", "scenes": [
+                {"kind": "explanation", "narration_text": "議会で説明された内容です。"}]}
+            write_json(plan, script)
             video = plan.parent / "final.mp4"
             video.write_bytes(b"approved video")
+            artifact = {"plan_sha256": sha256(plan), "video": video.name, "video_sha256": sha256(video)}
             db.execute("UPDATE plans SET status='review', review_json=NULL, artifact_json=? WHERE id=?",
-                       (json.dumps({"plan_sha256": sha256(plan), "video": video.name,
-                                    "video_sha256": sha256(video)}), plan_id))
-        result = save(self.local, self.store, initialize=True)
+                       (json.dumps(artifact), plan_id))
+        save(self.local, self.store, initialize=True)
+        [legacy_notice] = self.store.manifest["discord_ready"]
+        self.assertNotIn("video_sha256", legacy_notice)
+        self.assertNotIn("production_style", legacy_notice)
+        with self.assertRaisesRegex(ValueError, "完成V2動画"):
+            approved_attachment(self.store, self.store.manifest, plan_id, self.second)
+
+        script.update(production_style=STYLE, authorship={
+            "requested_model": OPUS, "actual_models": [OPUS], "completed": True,
+        })
+        write_json(plan, script)
+        with ledger(self.local / LEDGER) as db:
+            artifact.update(production_style=STYLE, plan_sha256=sha256(plan))
+            db.execute("UPDATE plans SET artifact_json=? WHERE id=?", (json.dumps(artifact), plan_id))
+        result = save(self.local, self.store)
         [notice] = self.store.manifest["discord_ready"]
         self.assertEqual(notice["plan_id"], plan_id)
         self.assertTrue(notice["review_pending"])
+        self.assertEqual(notice["production_style"], STYLE)
+        self.assertEqual(notice["video_sha256"], sha256(video))
         self.assertEqual(notice["summary"], "議会で説明された内容です。")
         self.assertIn("議会で説明された内容です。", notice["caption"])
         self.assertFalse(notice["caption_is_published"])
@@ -284,7 +301,7 @@ class CloudPipeline(unittest.TestCase):
         video.write_bytes(b"unapproved replacement")
         save(self.local, self.store)
         self.assertEqual(self.store.manifest["discord_ready"][0]["summary"], "")
-        with self.assertRaisesRegex(ValueError, "審査済みMP4"):
+        with self.assertRaisesRegex(ValueError, "完成V2動画"):
             approved_attachment(self.store, self.store.manifest, plan_id, self.second)
 
         published_id = "18083340192043518"

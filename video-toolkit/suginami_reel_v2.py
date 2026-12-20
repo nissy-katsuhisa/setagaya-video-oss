@@ -28,6 +28,14 @@ AI_CREDIT = "ナレーションにはAI合成音声を使用しています。"
 CHECK_CAPTIONS = Path(__file__).parent / ".claude/skills/suginami-reel-v2/scripts/check_captions.py"
 
 
+def approved_v2(artifact, plan):
+    authorship = plan.get("authorship") or {}
+    return (artifact.get("production_style") == STYLE == plan.get("production_style")
+            and authorship.get("requested_model") == OPUS
+            and authorship.get("actual_models") == [OPUS]
+            and authorship.get("completed") is True)
+
+
 def probe(path):
     completed = subprocess.run(
         ["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)],

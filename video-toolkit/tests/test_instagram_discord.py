@@ -1,13 +1,16 @@
+from datetime import datetime
 from email.parser import BytesParser
 import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
-from instagram_discord import (THREAD, delivered_video, multipart_video, notify_standalone, post_video,
+from instagram_discord import (THREAD, delivered_video, multipart_video, notify_discord, notify_standalone, post_video,
                                posting_message, publication_messages, send_attachment)
+from instagram_ledger import JST
+from suginami_reel_v2 import STYLE
 
 
 class DiscordVideo(unittest.TestCase):
@@ -65,6 +68,33 @@ class DiscordVideo(unittest.TestCase):
         caption = "🟢" * 2100
         long_message = posting_message(planned | {"caption": caption})
         self.assertIn(caption, "".join(embed["description"] for embed in long_message["embeds"]))
+
+    def test_creation_notification_skips_legacy_and_expired_videos(self):
+        legacy = {"plan_id": "suginami-2026-12-20-1", "planned_date": "2026-12-20",
+                  "title": "旧版", "video_sha256": "a" * 64}
+        expired = {"plan_id": "suginami-2026-12-19-1", "planned_date": "2026-12-19",
+                   "title": "前日のV2", "production_style": STYLE, "video_sha256": "b" * 64,
+                   "instagram_post_id": "18083340192043518", "published_at": "2026-12-19T09:00:00+00:00"}
+        scheduled = {"plan_id": "suginami-2026-12-20-2", "planned_date": "2026-12-20",
+                     "title": "今日のV2", "production_style": STYLE, "video_sha256": "c" * 64}
+        items = [legacy, expired, scheduled]
+        manifest = {"discord_ready": items}
+        store = Mock()
+        store.state.return_value = manifest, "revision"
+        waiting = {"status": "configured", "waiting": [item["plan_id"] for item in items]}
+
+        with patch("instagram_discord.discord_connection", return_value=("webhook", {"revision": "config"})), \
+                patch("instagram_discord.site_action", return_value=waiting), \
+                patch("instagram_discord.datetime") as clock, \
+                patch("instagram_discord.approved_attachment", side_effect=OSError) as attachment, \
+                patch("instagram_discord.publication_messages", return_value=None) as publication:
+            clock.now.return_value = datetime(2026, 12, 20, 0, 30, tzinfo=JST)
+            result = notify_discord(store)
+
+        self.assertEqual(result["deliveries"], [{"plan_id": scheduled["plan_id"], "status": "video_pending"}])
+        self.assertEqual(attachment.call_args.args[:3], (store, manifest, scheduled["plan_id"]))
+        attachment.assert_called_once()
+        publication.assert_called_once_with(store, "webhook", expired)
 
     def test_publication_updates_video_then_posts_the_instagram_link_once(self):
         plan = "suginami-2026-12-09-1"

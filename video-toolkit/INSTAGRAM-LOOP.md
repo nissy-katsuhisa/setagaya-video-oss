@@ -219,7 +219,7 @@ python video-toolkit/instagram_cloud.py --secret-stdin publication 計画ID --pe
 
 ## Discord の動画完成通知
 
-Discord の「Nissy(携帯)のサーバー → その他 → システム」の既存スレッドに、完成MP4を非公開R2へ保存した時点で、動画付きの制作完了通知を送る。独立審査前の通知にはその状態を表示する。公開がMeta公式APIで確定したら、同じスレッドへInstagramのリールURLを別メッセージで送る。D1の計測は従来の同期で取り込む。公開リンクの通知はD1の計測到着とは別に処理する。
+Discord の「Nissy(携帯)のサーバー → その他 → システム」の既存スレッドに、公開予定日が日本時間の当日以降で、V2の制作記録とMP4のSHA-256を確認できた完成版を、非公開R2への保存後に通知する。独立審査前の通知にはその状態を表示する。公開がMeta公式APIで確定したら、同じスレッドへInstagramのリールURLを別メッセージで送る。D1の計測は従来の同期で取り込む。公開リンクの通知はD1の計測到着とは別に処理する。
 
 日付指定の単発投稿を制作した場合は、完成MP4と投稿文を非公開R2へ保存し、`publishing/standalone-publications/リリースキー/creation.json` に `key`、`jst_date`、`jst_time`、`title`、`video_chunks`、`video_sha256`、`caption_sha256` を記録する。`python video-toolkit/instagram_cloud.py --secret-stdin discord --standalone-created リリースキー` で完成動画を通知する。既に予約済みの単発動画は審査済みリリースから通知できる。単発公開の既存スクリプトが `published` または `already_published` を返したら、同じ実行で `python video-toolkit/instagram_cloud.py --secret-stdin discord --standalone-published リリースキー` を呼ぶ。ハッシュを確認した公開記録からリンクを読み、同じ公開リンクは一度だけ通知する。公開後にリンク通知が確定しなかった単発枠は、次回の保存でも既存の公開記録と通知記録を照合する。
 
