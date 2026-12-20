@@ -1,15 +1,18 @@
 """Measure reference Reels and pass verified structure to V2 production."""
 import argparse
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
 import subprocess
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 from instagram_d1 import reel_url
 
 
 ROLES = frozenset(("hook", "answer", "context", "evidence", "example", "caveat", "close"))
 CUT = re.compile(r"\bpts_time:([0-9.]+)")
+FILE_REFERENCE = re.compile(r"reference://attachment/([a-f0-9]{64})\Z")
 
 
 def seconds(value, *, positive=False):
@@ -18,6 +21,40 @@ def seconds(value, *, positive=False):
 
 def note(value):
     return isinstance(value, str) and bool(value.strip())
+
+
+def canonical_reference(value):
+    if not note(value):
+        raise ValueError("参考動画の公開URLを指定するか動画ファイルを添付してください")
+    value = value.strip()
+    if FILE_REFERENCE.fullmatch(value):
+        return value
+    parts = urlsplit(value)
+    if (parts.scheme != "https" or not parts.hostname or parts.username is not None or parts.password is not None
+            or not parts.path or parts.path == "/" or any(char.isspace() for char in value)):
+        raise ValueError("認証情報の入っていない参考動画の公開HTTPS URLを指定してください")
+    if reel_url(value):
+        return f"https://www.instagram.com{parts.path.rstrip('/')}/"
+    if parts.hostname in {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"}:
+        if parts.hostname == "youtu.be":
+            video_id = parts.path.strip("/")
+        elif parts.path.startswith("/shorts/"):
+            video_id = parts.path.removeprefix("/shorts/").strip("/")
+        else:
+            video_id = parse_qs(parts.query).get("v", [""])[0]
+        if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+            raise ValueError("YouTubeの動画またはShortsのURLを指定してください")
+        return f"https://www.youtube.com/watch?v={video_id}"
+    return urlunsplit(("https", parts.netloc.lower(), parts.path, "", ""))
+
+
+def reference_key(url):
+    attachment = FILE_REFERENCE.fullmatch(url)
+    if attachment:
+        return "attachment-" + attachment[1]
+    if reel_url(url):
+        return urlsplit(url).path.strip("/").split("/")[-1]
+    return "video-" + sha256(url.encode()).hexdigest()
 
 
 def measure(video):
@@ -42,14 +79,19 @@ def measure(video):
 
 
 def confirmed_structure(value):
-    if not isinstance(value, dict) or not reel_url(value.get("url")):
-        raise ValueError("構成を確認した参考リールのURLが必要です")
+    if not isinstance(value, dict):
+        raise ValueError("構成を確認した参考動画の分析が必要です")
+    canonical_reference(value.get("url"))
     timeline = value.get("structure", {})
+    if not isinstance(timeline, dict):
+        raise ValueError("参考動画の構成をJSONオブジェクトで記録してください")
     duration, beats = timeline.get("duration_s"), timeline.get("beats")
     if not seconds(duration, positive=True) or not isinstance(beats, list) or not beats:
         raise ValueError("参考リールの尺と全編の構成を確認してください")
     end = 0
     for beat in beats:
+        if not isinstance(beat, dict):
+            raise ValueError("参考動画の場面はJSONオブジェクトで記録してください")
         start, next_end = beat.get("start_s"), beat.get("end_s")
         if (not seconds(start) or not seconds(next_end) or start != end
                 or not start < next_end <= duration or beat.get("role") not in ROLES
@@ -63,8 +105,49 @@ def confirmed_structure(value):
     if (not isinstance(cuts, list) or any(not seconds(time, positive=True) or time >= duration for time in cuts)
             or cuts != sorted(set(cuts))):
         raise ValueError("画面変化の計測時刻を昇順で記録してください")
-    return {"url": value["url"], "duration_s": duration, "first_answer_s": answer,
-            "visual_changes_s": cuts, "beats": beats}
+    result = {"url": value["url"], "duration_s": duration, "first_answer_s": answer,
+              "visual_changes_s": cuts, "beats": beats}
+    for field in ("title", "focus", "received_at"):
+        if note(value.get(field)):
+            result[field] = value[field]
+    return result
+
+
+def intake_report(value, received_at, *, video_digest=None):
+    if not isinstance(value, dict):
+        raise ValueError("参考動画の分析JSONを指定してください")
+    if video_digest is not None and not re.fullmatch(r"[a-f0-9]{64}", video_digest):
+        raise ValueError("添付動画のSHA-256が無効です")
+    url = canonical_reference(value.get("url") or (f"reference://attachment/{video_digest}" if video_digest else ""))
+    if FILE_REFERENCE.fullmatch(url) and url != f"reference://attachment/{video_digest}":
+        raise ValueError("添付動画の登録には --video で元のファイルを指定してください")
+    structure = confirmed_structure(value | {"url": url})
+    beats = [{key: beat[key] for key in ("role", "start_s", "end_s", "summary")} for beat in structure["beats"]]
+    observations = value.get("observations") or [
+        {"variable": beat["role"], "start_s": beat["start_s"], "end_s": beat["end_s"],
+         "observation": beat["summary"]} for beat in beats
+    ]
+    if not isinstance(observations, list) or any(not isinstance(item, dict) for item in observations):
+        raise ValueError("参考動画の観察内容はJSON配列で記録してください")
+    normalized = []
+    for item in observations:
+        start = item.get("start_s", item.get("seconds"))
+        end = item.get("end_s", start)
+        if (not seconds(start) or not seconds(end) or not start <= end <= structure["duration_s"]
+                or not note(item.get("observation"))):
+            raise ValueError("観察内容と動画内の時刻を確認してください")
+        row = {"start_s": start, "end_s": end, "observation": item["observation"].strip()}
+        for field in ("variable", "value"):
+            if note(item.get(field)):
+                row[field] = item[field].strip()
+        normalized.append(row)
+    report = {"url": url, "received_at": received_at, "observations": normalized,
+              "structure": {"duration_s": structure["duration_s"],
+                            "visual_changes_s": structure["visual_changes_s"], "beats": beats}}
+    for field in ("title", "focus", "source"):
+        if note(value.get(field)):
+            report[field] = value[field].strip()
+    return report
 
 
 def production_story(value, references):

@@ -281,6 +281,27 @@ class ImprovementLoop(unittest.TestCase):
                              "already_registered")
         self.assertEqual(self.count("plans"), 4)
 
+    def test_new_reference_intakes_are_first_in_hypothesis_and_story_inputs(self):
+        urls = {}
+        for index, label in enumerate(("z", "y", "x", "a")):
+            path = self.references / label / "analysis.json"
+            path.parent.mkdir(parents=True)
+            url = f"https://www.instagram.com/reel/{label}/"
+            urls[label] = url
+            path.write_text(json.dumps({
+                "url": url, "received_at": f"2026-12-0{index + 1}T00:00:00+00:00",
+                "focus": "初めて答えが出る秒数",
+                "observations": [{"start_s": 0, "observation": label}],
+                "structure": {"duration_s": 20, "beats": [
+                    {"role": "hook", "start_s": 0, "end_s": 20, "summary": "冒頭の構図"},
+                ]},
+            }))
+        waiting = register(self.db, NOW, self.topics, self.references, require_proposal=True, daily=True)
+        context = waiting["context"]
+        self.assertEqual([item["url"] for item in context["references"]], [urls[label] for label in "axyz"])
+        self.assertEqual([item["url"] for item in context["reference_structures"]], [urls[label] for label in "axy"])
+        self.assertEqual(context["reference_structures"][0]["focus"], "初めて答えが出る秒数")
+
     def test_daily_planner_leaves_a_confirmed_publication_slot_occupied(self):
         sync(self.db, [data(MEDIA, NOW, 1)])
         result = register(self.db, NOW + HOUR, self.topics, self.references, daily=True)

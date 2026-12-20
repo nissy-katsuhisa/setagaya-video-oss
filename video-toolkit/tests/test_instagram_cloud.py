@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from instagram_cloud import Conflict, LEDGER, local_receipts, normalized_receipt, restore, save
+from instagram_cloud import Conflict, LEDGER, add_reference, local_receipts, normalized_receipt, restore, save
 from instagram_discord import approved_attachment
 from instagram_publish import approved_v2
 from suginami_reel_v2 import OPUS, STYLE
@@ -168,6 +168,50 @@ class CloudPipeline(unittest.TestCase):
         with ledger(self.second / LEDGER) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM posts").fetchone()[0], 1)
         self.assertFalse(save(self.second, self.store)["changed"])
+
+    def test_reference_intake_registers_an_attachment_without_saving_media_or_notifying(self):
+        save(self.local, self.store, initialize=True)
+        ledger_entry = self.store.manifest["files"][LEDGER]
+        report = {"title": "添付の参考動画", "focus": "冒頭の問い",
+                  "structure": {"duration_s": 30, "beats": [
+                      {"start_s": 0, "end_s": 4, "role": "hook", "summary": "生活場面"},
+                      {"start_s": 4, "end_s": 30, "role": "answer", "summary": "住民が取る行動"},
+                  ]}}
+        digest = "a" * 64
+        self.store.notify_discord = Mock()
+        result = add_reference(self.store, report, video_digest=digest)
+        self.assertEqual(result["status"], "registered")
+        self.assertEqual(result["path"], f"reel-analysis/attachment-{digest}/analysis.json")
+        self.assertEqual(self.store.manifest["files"][LEDGER], ledger_entry)
+        self.assertEqual(add_reference(self.store, report, video_digest=digest)["status"], "already_registered")
+        self.assertEqual(self.store.revision, result["revision"])
+        restore(self.second, self.store)
+        restored = json.loads((self.second / result["path"]).read_text())
+        self.assertEqual(restored["url"], "reference://attachment/" + digest)
+        self.assertEqual(restored["focus"], report["focus"])
+        self.assertEqual(restored["observations"][0]["observation"], "生活場面")
+        self.store.notify_discord.assert_not_called()
+
+    def test_reference_intake_retries_an_unrelated_state_change(self):
+        save(self.local, self.store, initialize=True)
+        store_state = self.store.store_state
+        marker = {"notification-delivery": {"video": {}}}
+
+        def retry_save(manifest, revision):
+            if self.store.store_state.call_count == 1:
+                store_state(self.store.manifest | {"discord_deliveries": marker}, revision)
+                raise Conflict("stale")
+            return store_state(manifest, revision)
+
+        self.store.store_state = Mock(side_effect=retry_save)
+        report = {"url": "https://www.instagram.com/reel/example/?igsh=tracking",
+                  "structure": {"duration_s": 10, "beats": [
+                      {"start_s": 0, "end_s": 10, "role": "hook", "summary": "冒頭の問い"},
+                  ]}}
+        outcome = add_reference(self.store, report)
+        self.assertEqual(self.store.manifest["discord_deliveries"], marker)
+        self.assertEqual(outcome["path"], "reel-analysis/example/analysis.json")
+        self.assertEqual(self.store.store_state.call_count, 2)
 
     def test_concurrent_writer_cannot_replace_newer_state(self):
         save(self.local, self.store, initialize=True)

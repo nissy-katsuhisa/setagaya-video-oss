@@ -1,6 +1,7 @@
 """Persist the Instagram ledger and production files in the existing private Site."""
 import argparse
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import fcntl
 import hashlib
 import json
@@ -18,6 +19,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from instagram_d1 import ACCOUNT, reel_url
 from instagram_sites import cards
 from instagram_production import approved_video_plan, posting_caption, write_json
+from instagram_reference import intake_report, reference_key
 from instagram_treatment import CAPTION_NAMES
 from suginami_reel_v2 import STYLE, approved_v2
 
@@ -283,6 +285,44 @@ def materialize(stage, remote, store):
             raise ValueError(f"共有ファイルがマニフェストと一致しません（{key}）")
 
 
+def add_reference(store, value, *, video_digest=None, now=None):
+    received_at = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
+    report = intake_report(value, received_at, video_digest=video_digest)
+    key = f"reel-analysis/{reference_key(report['url'])}/analysis.json"
+    payload = (json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode()
+    if len(payload) > CHUNK:
+        raise ValueError("動画本体や詳細な文字起こしを除き、場面と観察内容をまとめてください")
+    digest = hashlib.sha256(payload).hexdigest()
+    info = {"sha256": digest, "size": len(payload), "chunks": [digest]}
+    manifest, revision = store.state()
+    if manifest is None:
+        raise ValueError("共有台帳が未初期化です")
+    previous = manifest["files"].get(key)
+    if previous:
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
+            root = Path(folder)
+            materialize(root, {"files": {key: previous}}, store)
+            old = json.loads((root / key).read_text(encoding="utf-8"))
+        if (old | {"received_at": received_at}) == report:
+            return {"status": "already_registered", "path": key, "revision": revision}
+
+    store.ensure_blob(digest, payload)
+    for attempt in range(3):
+        latest = manifest | {"files": manifest["files"] | {key: info}}
+        try:
+            revision = store.store_state(latest, revision)
+            break
+        except Conflict:
+            manifest, revision = store.state()
+            if attempt == 2 or manifest is None or manifest["files"].get(key) != previous:
+                raise
+    saved, confirmed = store.state()
+    if saved["files"].get(key) != info or store.blob(digest) != payload:
+        raise Conflict("参考分析の保存版を読み戻せませんでした")
+    return {"status": "registered", "path": key, "revision": confirmed,
+            "duration_s": report["structure"]["duration_s"], "beats": len(report["structure"]["beats"])}
+
+
 def restore(root, store):
     with locked(root), tempfile.TemporaryDirectory(dir=root) as tmp:
         remote, revision = store.state()
@@ -358,6 +398,9 @@ def main():
     action.add_argument("--standalone-published", metavar="RELEASE_KEY")
     saved = commands.add_parser("save")
     saved.add_argument("--initialize", action="store_true")
+    reference = commands.add_parser("reference-add", help="確認した参考動画の分析結果を非公開ライブラリに登録")
+    reference.add_argument("analysis", type=Path)
+    reference.add_argument("--video", type=Path, help="URLのない添付動画の識別に使うローカルファイル")
     posted = commands.add_parser("publication")
     posted.add_argument("plan_id")
     keys = posted.add_mutually_exclusive_group(required=True)
@@ -373,6 +416,13 @@ def main():
             result = save(args.local.resolve(), store, initialize=args.initialize)
         elif args.command == "receipts":
             result = local_receipts(args.local.resolve(), store)
+        elif args.command == "reference-add":
+            digest = None
+            if args.video:
+                with args.video.open("rb") as video:
+                    digest = hashlib.file_digest(video, "sha256").hexdigest()
+            result = add_reference(store, json.loads(args.analysis.read_text(encoding="utf-8-sig")),
+                                   video_digest=digest)
         elif args.command == "discord":
             from instagram_discord import notify_discord, notify_standalone
 
