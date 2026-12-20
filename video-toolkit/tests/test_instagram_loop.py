@@ -212,7 +212,15 @@ class ImprovementLoop(unittest.TestCase):
         reference = self.references / "saved" / "analysis.json"
         reference.parent.mkdir(parents=True)
         url = "https://www.instagram.com/reel/Fixture/"
-        reference.write_text(json.dumps({"url": url, "structure": {
+        hook_analysis = {
+            "cue": {"at_s": 0, "observation": "生活場面の問い"},
+            "payoff": {"at_s": 4, "observation": "区の対応"},
+            "viewer_question": "この条件に当てはまるとどうなるか？",
+            "why_keep_watching": "身近な例の結末が気になる可能性がある。",
+            "transferable_pattern": "個別場面で疑問を提示し、実際の条件を明かす。",
+            "alternatives": [], "evidence": [],
+        }
+        reference.write_text(json.dumps({"url": url, "hook_analysis": hook_analysis, "structure": {
             "duration_s": 20, "visual_changes_s": [4, 10],
             "beats": [{"role": "hook", "start_s": 0, "end_s": 4, "summary": "生活場面の問い"},
                       {"role": "answer", "start_s": 4, "end_s": 10, "summary": "区の対応"},
@@ -223,6 +231,7 @@ class ImprovementLoop(unittest.TestCase):
         self.assertEqual(len(waiting["context"]["topics"]), 2)
         structures = waiting["context"]["reference_structures"]
         self.assertEqual(structures[0]["first_answer_s"], 4)
+        self.assertEqual(structures[0]["hook_analysis"], hook_analysis)
         self.assertEqual(self.count("experiments"), 0)
         proposal = {"cycle_date": waiting["date"], "metric": waiting["context"]["metric"],
                     "hypothesis": "大きい冒頭字幕で離脱率が下がる。",
@@ -301,6 +310,7 @@ class ImprovementLoop(unittest.TestCase):
         self.assertEqual([item["url"] for item in context["references"]], [urls[label] for label in "axyz"])
         self.assertEqual([item["url"] for item in context["reference_structures"]], [urls[label] for label in "axy"])
         self.assertEqual(context["reference_structures"][0]["focus"], "初めて答えが出る秒数")
+        self.assertNotIn("hook_analysis", context["reference_structures"][0])
 
     def test_daily_planner_leaves_a_confirmed_publication_slot_occupied(self):
         sync(self.db, [data(MEDIA, NOW, 1)])
