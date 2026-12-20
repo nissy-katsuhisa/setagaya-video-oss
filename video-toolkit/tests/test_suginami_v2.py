@@ -90,10 +90,14 @@ class ReelV2Tests(unittest.TestCase):
                 self.assertEqual(saved["source_evidence"], evidence)
                 self.assertEqual(saved["content_profile"], profile)
                 self.assertEqual(saved["instagram_experiment"]["sources"], plan["sources"])
-                self.assertIn("AI合成音声", handoff["caption"])
+                self.assertNotIn("AI合成音声", handoff["caption"])
+                self.assertNotIn("Three.js MIT", handoff["caption"])
+                self.assertEqual(saved["music_and_map_credits"], "Three.js MIT")
                 self.assertEqual(artifact["video_sha256"], handoff["sha256"])
 
                 (package / "post-caption.txt").write_text("差し替えた投稿文", encoding="utf-8")
+                package_metadata = package / "package.json"
+                write_json(package_metadata, read_json(package_metadata) | {"public_credits": "楽曲『サンプル』 作曲 テスト作者"})
                 staged = stage_replacement(db, local, plan_id, "replacement-producer", now=now)
                 self.assertEqual(work_orders(db, production)["ready"][0], handoff)
                 replacement = read_json(Path(staged["review_request"]))
@@ -118,6 +122,8 @@ class ReelV2Tests(unittest.TestCase):
                 self.assertEqual(updated["plan_id"], handoff["plan_id"])
                 self.assertEqual(updated["planned_date"], handoff["planned_date"])
                 self.assertIn("差し替えた投稿文", updated["caption"])
+                self.assertIn("楽曲『サンプル』 作曲 テスト作者", updated["caption"])
+                self.assertNotIn("Three.js MIT", updated["caption"])
                 archived = Path(staged["review_request"]).parent / "previous-approval/publication-handoff.json"
                 self.assertEqual(read_json(archived), handoff)
 
