@@ -49,6 +49,8 @@ def work_orders(db, root):
             plan = approved_video_plan(folder, artifact)
             if "content_profile" in plan:
                 request["content_profile"] = plan["content_profile"]
+            if "story_plan" in plan:
+                request["story_plan"] = plan["story_plan"]
             write_json(folder / "review-request.json", request)
             open_.append({"plan_id": row["id"], "action": "independent_review"})
         elif row["status"] == "ready":

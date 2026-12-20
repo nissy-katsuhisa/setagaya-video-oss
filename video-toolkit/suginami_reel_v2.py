@@ -13,6 +13,7 @@ import tempfile
 from instagram_planning import read_json
 from instagram_content import validate_content_profile
 from instagram_ledger import JST, encode, transaction
+from instagram_reference import production_story
 from instagram_production import (
     plan_lock, production_artifact, record_render, require_unpublished, review_passes,
     selected_plan, sha256, write_json,
@@ -96,6 +97,9 @@ def package_plan(package, instruction):
         raise ValueError("出典と必要な権利表記を含めて投稿文を2200文字以内にしてください")
     duration = media_duration(package)
     content = validate_content_profile(metadata.get("content_profile"), duration)
+    story = {}
+    if references := instruction.get("reference_structures"):
+        story["story_plan"] = production_story(metadata.get("story_plan"), references)
     details = metadata.get("treatment_evidence")
     if not isinstance(details, list) or not details or any(
         not isinstance(item, dict) or type(item.get("start_s")) not in (int, float)
@@ -109,7 +113,7 @@ def package_plan(package, instruction):
             "production_style": STYLE, "narration_voice": VOICE, "authorship": authorship,
             "music_and_map_credits": credits, "post_caption": caption,
             "instagram_experiment": instruction, "treatment_evidence": details,
-            "duration_seconds": duration, "content_profile": content,
+            "duration_seconds": duration, "content_profile": content, **story,
             "scenes": [{"kind": "explanation", "narration_text": narration}]}
 
 
@@ -193,6 +197,8 @@ def stage_replacement(db, local, plan_id, producer, *, now=None):
             "replaces": current, "caption_sha256": sha256_bytes(plan["post_caption"].encode()).hexdigest(),
             "content_profile": plan["content_profile"],
         }
+        if "story_plan" in plan:
+            request["story_plan"] = plan["story_plan"]
         destination = versions / candidate
         destination.mkdir()
         for path in (applied, video):

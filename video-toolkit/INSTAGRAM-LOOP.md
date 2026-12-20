@@ -70,6 +70,12 @@ python video-toolkit/instagram_loop.py instructions 実験ID
 
 従来方式の字幕サイズの観察には `hook_caption_scale` または `body_caption_scale` と `"value":"110%"` を使う。開始秒に加えて終了秒を記録する場合は `end_s` を入れる。Cloudの提案には字幕以外の観察も使える。観察した内容を `observation` に記録し、必要なら `variable` に識別子を付ける。
 
+### 参考リールの全編を台本に使う
+
+ユーザー指定または確認済みの参考リールを追加するときは、見られる本編を開いて全編を確認する。手元の閲覧用ファイルを使う場合は `python video-toolkit/instagram_reference.py measure 参考動画.mp4` で映像尺と画面の変化候補を測る。場面転換の検出値は視聴箇所の目安に使い、場面の役割は映像・字幕・発話から確認する。既存の `analysis.json` に `structure` を追加し、`duration_s`、必要に応じて `visual_changes_s`、全編を区切る `beats` を記録する。各場面に `start_s`、`end_s`、`role`、`summary` を入れる。役割は `hook`、`answer`、`context`、`evidence`、`example`、`caveat`、`close`。冒頭の `hook` から最終秒までの時刻をつなげ、答えを初めて具体的に伝える箇所を `answer` とする。 `python video-toolkit/instagram_reference.py check 非公開のanalysis.json` で確認する。共有するのは公開URLと観察結果。参考映像そのもの・音楽・セリフは制作素材に使わない。
+
+通常の新規V2計画では、全編を確認した構成が `context.reference_structures` に入り、登録時に2本の `production.json` へ引き継がれる。台本作成時に `package.json` の `story_plan` へ `reference_url`、`target_s`、尺を決めた `rationale`、`beats` を入れる。各場面に `role`、`seconds`、`summary` を記録し、冒頭・答え・根拠を含む全体の秒数を目標尺に揃える。参考の秒数や順番は、杉並の題材に必要な説明や、今回検証する条件に合わせて調整する。独立審査では、答えのあとに根拠や条件が理解できるか、発話と字幕の尺に無理がないかを完成MP4で確認する。全編が見られなかった参考は、確認できた観察を残し、目標尺の根拠には使わない。
+
 1. 杉並の公式資料と録画を照合し、既存制作キットの収集フォーマットでローカルに保存する。既存の自動収集 `collect.py` は世田谷区向け。杉並の収集済み素材を渡し、`editorial.py prepare --ward suginami --data local/collection/… --topic … --verified local/… --out local/editorial/…` と `editorial.py finish --out local/editorial/…` を再利用する。
 2. 各計画の `production.json` に沿って構成と音声を用意する。質問・答弁は照合済みの元録画を使い、出典と区間を残す。制作プランの `opening_video` に権利を確認した杉並の冒頭映像、必要な場合は `music_and_map_credits` にクレジットを指定する。日本語の字幕が指定サイズで収まるよう読み返す。
 3. `python video-toolkit/instagram_loop.py render 計画ID local/editorial/…/video-plan.json --producer 制作セッションID` を2本に実行する。両動画に同じ変更が焼き付けられ、適用済みプランと MP4 メタデータに実験 ID・計画 ID・変更前後が残る。
