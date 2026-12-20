@@ -177,6 +177,16 @@ class CloudPipeline(unittest.TestCase):
                       {"start_s": 0, "end_s": 4, "role": "hook", "summary": "生活場面"},
                       {"start_s": 4, "end_s": 30, "role": "answer", "summary": "住民が取る行動"},
                   ]}}
+        report["hook_analysis"] = {
+            "cue": {"at_s": 0.5, "observation": "見慣れた駅前に大きな影が出る"},
+            "payoff": {"at_s": 4, "observation": "影の理由を説明する"},
+            "viewer_question": "いつもの場所に何が起きたのか？",
+            "why_keep_watching": "日常と異なる景色の理由を知りたくなる可能性がある。",
+            "transferable_pattern": "日常の場面にひと目で分かる変化を見せ、直後に理由を返す。",
+            "alternatives": ["地名への関心"],
+            "evidence": [{"kind": "public_metrics", "finding": "1万再生", "basis": "公開ページの当日表示"}],
+            "limits": "冒頭の維持率は不明。",
+        }
         digest = "a" * 64
         self.store.notify_discord = Mock()
         result = add_reference(self.store, report, video_digest=digest)
@@ -190,6 +200,11 @@ class CloudPipeline(unittest.TestCase):
         self.assertEqual(restored["url"], "reference://attachment/" + digest)
         self.assertEqual(restored["focus"], report["focus"])
         self.assertEqual(restored["observations"][0]["observation"], "生活場面")
+        self.assertEqual(restored["hook_analysis"], report["hook_analysis"])
+        invalid = report["hook_analysis"] | {"payoff": {"at_s": 30, "observation": "動画外"}}
+        with self.assertRaisesRegex(ValueError, "実際に確認した時刻"):
+            add_reference(self.store, report | {"hook_analysis": invalid}, video_digest=digest)
+        self.assertEqual(self.store.revision, result["revision"])
         self.store.notify_discord.assert_not_called()
 
     def test_reference_intake_retries_an_unrelated_state_change(self):

@@ -13,6 +13,7 @@ from instagram_d1 import reel_url
 ROLES = frozenset(("hook", "answer", "context", "evidence", "example", "caveat", "close"))
 CUT = re.compile(r"\bpts_time:([0-9.]+)")
 FILE_REFERENCE = re.compile(r"reference://attachment/([a-f0-9]{64})\Z")
+PERFORMANCE_EVIDENCE = frozenset(("public_metrics", "retention", "viewer_comments", "comparison"))
 
 
 def seconds(value, *, positive=False):
@@ -78,6 +79,43 @@ def measure(video):
     return {"duration_s": duration, "visual_changes_s": sorted(time for time in times if 0 < time < duration)}
 
 
+def observed_moment(moment, start, duration):
+    if (not isinstance(moment, dict) or not seconds(moment.get("at_s"))
+            or not start <= moment["at_s"] < duration or not note(moment.get("observation"))):
+        raise ValueError("フックや答えには、実際に確認した時刻と観察内容を指定してください")
+    return {"at_s": moment["at_s"], "observation": moment["observation"].strip()}
+
+
+def confirmed_hook_analysis(value, duration):
+    if not isinstance(value, dict):
+        raise ValueError("フック分析をJSONオブジェクトで記録してください")
+    cue = observed_moment(value.get("cue"), 0, duration)
+    payoff = value.get("payoff")
+    if payoff is not None:
+        payoff = observed_moment(payoff, cue["at_s"], duration)
+    reasons = ("viewer_question", "why_keep_watching", "transferable_pattern")
+    if any(not note(value.get(field)) for field in reasons):
+        raise ValueError("視聴者が感じそうな問い、見続ける理由、題材を問わず使える型を記録してください")
+    alternatives = value.get("alternatives", [])
+    if not isinstance(alternatives, list) or any(not note(item) for item in alternatives):
+        raise ValueError("伸びた別の理由の候補は文字列の配列で指定してください")
+    evidence = value.get("evidence", [])
+    if not isinstance(evidence, list):
+        raise ValueError("反応の根拠は配列で指定してください")
+    verified = []
+    for item in evidence:
+        if (not isinstance(item, dict) or not note(item.get("kind"))
+                or item["kind"] not in PERFORMANCE_EVIDENCE
+                or not note(item.get("finding")) or not note(item.get("basis"))):
+            raise ValueError("反応の根拠には種類、確認した事実、取得元を指定してください")
+        verified.append({field: item[field].strip() for field in ("kind", "finding", "basis")})
+    result = {"cue": cue, "payoff": payoff, **{field: value[field].strip() for field in reasons},
+              "alternatives": [item.strip() for item in alternatives], "evidence": verified}
+    if note(value.get("limits")):
+        result["limits"] = value["limits"].strip()
+    return result
+
+
 def confirmed_structure(value):
     if not isinstance(value, dict):
         raise ValueError("構成を確認した参考動画の分析が必要です")
@@ -110,6 +148,8 @@ def confirmed_structure(value):
     for field in ("title", "focus", "received_at"):
         if note(value.get(field)):
             result[field] = value[field]
+    if "hook_analysis" in value:
+        result["hook_analysis"] = confirmed_hook_analysis(value["hook_analysis"], duration)
     return result
 
 
@@ -147,6 +187,8 @@ def intake_report(value, received_at, *, video_digest=None):
     for field in ("title", "focus", "source"):
         if note(value.get(field)):
             report[field] = value[field].strip()
+    if "hook_analysis" in structure:
+        report["hook_analysis"] = structure["hook_analysis"]
     return report
 
 
