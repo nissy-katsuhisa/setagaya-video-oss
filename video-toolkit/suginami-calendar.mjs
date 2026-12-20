@@ -19,7 +19,7 @@ function civilDay(value) {
   return Number.isFinite(day) && dateKey(day) === value ? day : null;
 }
 
-export function calendarDays(cards, { now = Date.now(), anchor = null } = {}) {
+export function calendarDays(cards, { now = Date.now(), anchor = null, dailyFrom = null } = {}) {
   const today = civilDay(dateKey(now + JST_OFFSET_MS));
   const first = today - DAYS_BEFORE_TODAY * DAY_MS;
   const last = first + WINDOW_DAYS * DAY_MS;
@@ -33,22 +33,40 @@ export function calendarDays(cards, { now = Date.now(), anchor = null } = {}) {
   }
 
   let latest = null;
+  let dailyStart = civilDay(dailyFrom);
+  const reserved = new Set();
   for (const card of cards) {
     const plans = (card.posts || []).filter((plan) => plan?.planId);
     const cycle = civilDay(card.date);
     if (!plans.length || cycle === null) continue;
-    latest = latest === null ? cycle : Math.max(latest, cycle);
+    if (card.cadenceDays === 1) {
+      dailyStart = dailyStart === null ? cycle : Math.min(dailyStart, cycle);
+    } else {
+      latest = latest === null ? cycle : Math.max(latest, cycle);
+    }
     mark(cycle, "production");
-    for (const plan of plans) mark(civilDay(plan.date), "review");
+    for (const plan of plans) {
+      const planned = civilDay(plan.date);
+      reserved.add(planned);
+      mark(planned, "review");
+    }
   }
 
   const configuredStart = civilDay(anchor);
   const pivot = latest === null ? configuredStart : Math.max(latest, configuredStart ?? latest);
   if (pivot !== null) {
     const earliest = latest === null ? pivot : Math.max(pivot, latest + CYCLE_DAYS * DAY_MS);
-    for (let day = Math.max(today, pivot); day < last; day += DAY_MS) {
+    for (let day = Math.max(today, pivot); day < Math.min(last, dailyStart ?? last); day += DAY_MS) {
       mark(day, "review");
-      if (day >= earliest && (day - pivot) % (CYCLE_DAYS * DAY_MS) === 0) mark(day, "production");
+      if (day >= earliest && (day - pivot) % (CYCLE_DAYS * DAY_MS) === 0 && !reserved.has(day)) {
+        mark(day, "production");
+      }
+    }
+  }
+  if (dailyStart !== null) {
+    for (let day = Math.max(today, dailyStart); day < last; day += DAY_MS) {
+      mark(day, "review");
+      if (!reserved.has(day)) mark(day, "production");
     }
   }
   return [...days.values()];

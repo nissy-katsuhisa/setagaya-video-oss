@@ -36,10 +36,13 @@ def cards(db):
         display_result = None
         if evaluated and any(plan["status"] == "published" for plan in plans):
             display_result = {key: evaluated[key] for key in ("verdict", "comparisons", "uncertainty", "reasons")}
-        result.append({"id": row["id"], "date": row["cycle_date"], "hypothesis": row["hypothesis"],
-                       "posts": plans, "change": json.loads(row["change_json"]),
-                       "baselineCount": len(json.loads(row["baseline_json"])),
-                       "metric": row["metric"], "result": display_result})
+        card = {"id": row["id"], "date": row["cycle_date"], "hypothesis": row["hypothesis"],
+                "posts": plans, "change": json.loads(row["change_json"]),
+                "baselineCount": len(json.loads(row["baseline_json"])),
+                "metric": row["metric"], "result": display_result}
+        if json.loads(row["policy_json"]).get("posts_per_experiment") == 1:
+            card["cadenceDays"] = 1
+        result.append(card)
     return result
 
 

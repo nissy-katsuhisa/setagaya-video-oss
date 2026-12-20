@@ -14,7 +14,7 @@ from instagram_ledger import bind, ledger, sync
 from instagram_planning import register
 from instagram_production import sha256, write_json
 from instagram_publish import JST, candidate, capture_attempt, publish_today
-from instagram_run import editorial_packet, locations, narration_settings, work_orders
+from instagram_run import editorial_packet, locations, narration_settings, occupied_slot, work_orders
 from suginami_sources import QUESTION_FIELDS, RECORDING_FIELDS, SPEECH_FIELDS, topic_id, write_csv
 
 
@@ -103,6 +103,17 @@ class PublishingSafety(unittest.TestCase):
                 publish_today(self.api, self.store, now, first_day)
         self.api.check.assert_not_called()
 
+    def test_a_different_reel_published_today_uses_the_daily_slot(self):
+        self.api.rows.return_value = [{
+            "caption": "先に公開された別のリール", "media_product_type": "REELS",
+            "timestamp": "2026-12-12T05:00:00+00:00",
+        }]
+        with patch("instagram_publish.candidate", return_value=(self.plan, self.caption, self.video)):
+            result = publish_today(self.api, self.store, self.now, self.day)
+        self.assertEqual(result["status"], "daily_slot_used")
+        self.api.prepare.assert_not_called()
+        self.api.graph.assert_not_called()
+
     def test_ready_container_is_published_once_and_recorded(self):
         container = "180000000000002"
         media_id = "180000000000003"
@@ -180,6 +191,7 @@ class CloudPipeline(unittest.TestCase):
             now = datetime(2026, 12, 9, tzinfo=timezone.utc)
             plan = register(db, now, topics, self.local / "reel-analysis")["experiment_id"] + "-1"
             self.assertEqual([item["action"] for item in work_orders(db, folder)["work"]], ["produce", "produce"])
+            self.assertEqual([item["plan_id"] for item in work_orders(db, folder, day="2026-12-09")["work"]], [plan])
             db.execute("UPDATE plans SET status='review', artifact_json=? WHERE id=?", (json.dumps({
                 "video": "final.mp4", "video_sha256": "verified",
             }), plan))
@@ -197,6 +209,14 @@ class CloudPipeline(unittest.TestCase):
         self.assertEqual(local_receipts(self.second, self.store), {"receipts": 1})
         self.assertEqual(local_receipts(self.second, self.store), {"receipts": 1})
         self.assertTrue((self.second / "publishing/instagram-publications" / (plan + ".json")).is_file())
+
+    def test_single_publication_attempt_and_standalone_schedule_keep_their_dates(self):
+        publishing = self.local / "publishing"
+        write_json(publishing / "instagram-api/2026-12-20_suginami-2026-12-20-1.json", {})
+        write_json(publishing / "standalone-publications/release/scheduled.json", {"jst_date": "2026-12-21"})
+        self.assertTrue(occupied_slot(publishing, "2026-12-20"))
+        self.assertTrue(occupied_slot(publishing, "2026-12-21"))
+        self.assertFalse(occupied_slot(publishing, "2026-12-22"))
 
     def test_publish_candidate_uses_the_exact_reviewed_handoff(self):
         day = date(2026, 12, 12)

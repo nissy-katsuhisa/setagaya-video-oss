@@ -115,7 +115,7 @@ def select_change(db, metric, references_, feedback):
                         (ACCOUNT,)).fetchone()
     last = json.loads(latest[0])["variable"] if latest else None
     choices = METRIC_CHANGES[metric]
-    if feedback and feedback["metric"] == metric and feedback["verdict"] != "favorable":
+    if feedback and feedback["metric"] == metric and feedback["verdict"] in ("unfavorable", "no_clear_difference"):
         choices = tuple(key for key in choices if key != feedback["change"]["variable"]) or choices
     ordered = [key for key in choices if key != last] or choices
     ordered = tuple(ordered) + tuple(key for key in choices if key not in ordered)
@@ -126,7 +126,7 @@ def select_change(db, metric, references_, feedback):
     return ordered[0], None
 
 
-def topics_for_cycle(db, topics, cycle):
+def topics_for_cycle(db, topics, cycle, count=2):
     from editorial import official_url
 
     selected, seen = [], set()
@@ -148,9 +148,9 @@ def topics_for_cycle(db, topics, cycle):
             selection["official_summary"] = topic["official_summary"]
         selected.append(selection)
         seen.add(key)
-        if len(selected) == 2:
+        if len(selected) == count:
             return selected
-    raise TopicsUnavailable("公式資料を確認できる未使用の議題を2件用意してください")
+    raise TopicsUnavailable(f"公式資料を確認できる未使用の議題を{count}件用意してください")
 
 
 def interpret_proposal(proposal, cycle, metric, library):
@@ -171,34 +171,45 @@ def interpret_proposal(proposal, cycle, metric, library):
 
 
 def register(db, now, topics_file, reference_dir, anchor=None, *, proposal=None, require_proposal=False,
-             publishing=None):
+             publishing=None, daily=False, occupied_dates=()):
     date = now.astimezone(JST).date()
     cycle = date.isoformat()
+    slots = 1 if daily else 2
     with transaction(db):
+        if daily:
+            if anchor and date < anchor:
+                return {"status": "not_due", "date": cycle}
+            already_posted = db.execute("""
+                SELECT 1 FROM posts WHERE account_username=? AND platform='instagram'
+                AND date(published_at, '+9 hours')=? LIMIT 1
+            """, (ACCOUNT, cycle)).fetchone()
+            if cycle in occupied_dates or already_posted:
+                return {"status": "slot_reserved", "dates": [cycle], "publication_occupied": True}
         existing = db.execute("SELECT id FROM experiments WHERE account_username=? AND cycle_date=?",
                               (ACCOUNT, cycle)).fetchone()
         if existing:
             return {"status": "already_registered", "experiment_id": existing["id"]}
-        latest = db.execute("SELECT MAX(cycle_date) FROM experiments WHERE account_username=?", (ACCOUNT,)).fetchone()[0]
-        if latest:
-            last_cycle = calendar_date.fromisoformat(latest)
-            if date < last_cycle + timedelta(days=CYCLE_DAYS):
+        if not daily:
+            latest = db.execute("SELECT MAX(cycle_date) FROM experiments WHERE account_username=?",
+                                (ACCOUNT,)).fetchone()[0]
+            if latest:
+                last_cycle = calendar_date.fromisoformat(latest)
+                if date < last_cycle + timedelta(days=CYCLE_DAYS):
+                    return {"status": "not_due", "date": cycle}
+                anchor = max(anchor, last_cycle) if anchor else last_cycle
+            if anchor and ((date - anchor).days < 0 or (date - anchor).days % CYCLE_DAYS):
                 return {"status": "not_due", "date": cycle}
-            # Start the new cadence after the latest plan's two publication dates.
-            anchor = max(anchor, last_cycle) if anchor else last_cycle
-        if anchor and ((date - anchor).days < 0 or (date - anchor).days % CYCLE_DAYS):
-            return {"status": "not_due", "date": cycle}
         flexible = require_proposal or proposal is not None
-        if flexible:
+        if daily or flexible:
             reserved = [row[0] for row in db.execute("""
                 SELECT DISTINCT p.planned_date FROM plans p JOIN experiments e ON e.id=p.experiment_id
-                WHERE e.account_username=? AND p.planned_date IN (?, ?) ORDER BY p.planned_date
-            """, (ACCOUNT, cycle, (date + timedelta(days=1)).isoformat()))]
+                WHERE e.account_username=? AND p.planned_date BETWEEN ? AND ? ORDER BY p.planned_date
+            """, (ACCOUNT, cycle, (date + timedelta(days=slots - 1)).isoformat()))]
             if reserved:
                 return {"status": "slot_reserved", "dates": reserved}
         if not topics_file.is_file():
             raise TopicsUnavailable(f"議題の候補ファイルがありません（{topics_file}）")
-        topics = topics_for_cycle(db, read_json(topics_file)["topics"], cycle)
+        topics = topics_for_cycle(db, read_json(topics_file)["topics"], cycle, slots)
         structures = []
         library = references(reference_dir, flexible=flexible, structures=structures)
         structures = structures[:3]
@@ -209,6 +220,8 @@ def register(db, now, topics_file, reference_dir, anchor=None, *, proposal=None,
         rationale.update(previous_feedback=feedback, reference_count=len(library))
         policy = {"baseline_days": 60, "baseline_max": 6, "baseline_min": MINIMUM, "primary_hours": 24,
                   "windows": WINDOWS, "deadline_basis": "confirmed_instagram_published_at"}
+        if daily:
+            policy["posts_per_experiment"] = slots
         if require_proposal and proposal is None:
             return {"status": "waiting_for_hypothesis", "date": cycle,
                     "context": {"metric": metric, "source": source, "goal": GOALS[metric],

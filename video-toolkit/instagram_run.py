@@ -14,7 +14,7 @@ from urllib.error import URLError
 import editorial
 import gemini_tts
 from instagram_cloud import Storage, local_receipts, restore, save
-from instagram_ledger import ledger
+from instagram_ledger import JST, ledger
 from instagram_loop import run
 from instagram_planning import read_json
 from instagram_production import approved_video_plan, plan_lock, posting_caption, render, review, selected_plan, write_json
@@ -29,12 +29,13 @@ def locations(local):
             local / "collection" / "suginami", local / "publishing" / "suginami-topics.json")
 
 
-def work_orders(db, root):
+def work_orders(db, root, *, day=None):
     rows = db.execute("""
         SELECT p.id, p.status, p.experiment_id, p.artifact_json, x.post_id
         FROM plans p LEFT JOIN experiment_posts x ON x.plan_id=p.id
+        WHERE ? IS NULL OR p.planned_date=?
         ORDER BY p.planned_date, p.slot
-    """)
+    """, (day, day))
     ready = []
     open_ = []
     for row in rows:
@@ -69,10 +70,21 @@ def work_orders(db, root):
     return {"work": open_, "ready": ready}
 
 
-def cloud_cycle(local, store, *, refresh=True, anchor=None, minutes_topics=None, hypothesis=None):
+def occupied_slot(publishing, day):
+    if any((publishing / "instagram-api").glob(f"{day}_*.json")):
+        return True
+    return any(read_json(path).get("jst_date") == day
+               for path in (publishing / "standalone-publications").glob("*/scheduled.json"))
+
+
+def cloud_cycle(local, store, *, refresh=True, anchor=None, minutes_topics=None, hypothesis=None, daily=False):
     restored = restore(local, store)
     receipts = local_receipts(local, store)
     database, production, sources, queue = locations(local)
+    now = datetime.now(timezone.utc)
+    day = now.astimezone(JST).date().isoformat()
+    publishing = local / "publishing"
+    occupied = daily and occupied_slot(publishing, day)
     gathered = None
     if minutes_topics is not None:
         queue = local / "publishing" / "suginami-minutes-topics.json"
@@ -95,10 +107,12 @@ def cloud_cycle(local, store, *, refresh=True, anchor=None, minutes_topics=None,
                            receipts=local / "publishing" / "instagram-publications", d1_api=True,
                            wrangler_database=None, wrangler_config=None, d1_query=None, site_checkout=None,
                            hypothesis=hypothesis, require_hypothesis=minutes_topics is not None,
-                           content_root=local / "publishing")
+                           content_root=publishing, daily=daily, occupied_dates=(day,) if occupied else ())
     with ledger(database) as db:
-        outcome = run(db, args, datetime.now(timezone.utc))
-        work = work_orders(db, production)
+        outcome = run(db, args, now)
+        work = work_orders(db, production, day=day if daily else None)
+        if outcome["planning"].get("publication_occupied"):
+            work["work"] = []
     saved = save(local, store)
     return {"restored": restored, "received": receipts, "sources": gathered, "cycle": outcome,
             **work, "saved": saved}
@@ -270,6 +284,7 @@ def main():
     source_mode.add_argument("--minutes-topics", type=Path, help="通告と公式会議録を照合した議題JSON")
     tick.add_argument("--anchor", type=date.fromisoformat)
     tick.add_argument("--hypothesis", type=Path, help="定期タスクを担当するモデルが提案した仮説JSON")
+    tick.add_argument("--daily", action="store_true", help="日本時間の当日枠を1本だけ計画する")
     commands.add_parser("orders")
     source = commands.add_parser("gather")
     source.add_argument("plan_id")
@@ -300,11 +315,11 @@ def main():
     database, production, _, _ = locations(local)
     try:
         if args.action == "cycle":
-            if args.hypothesis and not args.minutes_topics:
-                raise ValueError("--hypothesis は --minutes-topics と一緒に使ってください")
+            if (args.hypothesis or args.daily) and not args.minutes_topics:
+                raise ValueError("--hypothesis と --daily は --minutes-topics と一緒に使ってください")
             secret = sys.stdin.readline().rstrip("\r\n") if args.secret_stdin else os.environ.get("SUGINAMI_SITES_SERVICE_TOKEN")
             outcome = cloud_cycle(local, Storage(secret), refresh=not args.skip_discovery,
-                                  anchor=args.anchor, minutes_topics=args.minutes_topics,
+                                  anchor=args.anchor, minutes_topics=args.minutes_topics, daily=args.daily,
                                   hypothesis=read_json(args.hypothesis) if args.hypothesis else None)
         elif args.action == "gather":
             outcome = gather_plan(local, args.plan_id)

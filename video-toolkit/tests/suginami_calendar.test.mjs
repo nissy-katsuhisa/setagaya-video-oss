@@ -52,3 +52,16 @@ test("unlinked historical cards do not create planning labels", () => {
   const days = calendarDays(cards, { now: Date.parse("2026-12-09T00:00:00Z") });
   assert.ok(days.every((day) => !day.production && !day.review));
 });
+
+test("daily production fills the next open date and preserves booked slots", () => {
+  const cards = [{ date: "2026-12-20", posts: [
+    { planId: "older-one", date: "2026-12-21" }, { planId: "older-two", date: "2026-12-22" },
+  ] }, { date: "2026-12-24", cadenceDays: 1, posts: [{ planId: "daily-one", date: "2026-12-24" }] }];
+  const days = daysByDate(cards, { now: Date.parse("2026-12-22T02:00:00Z"), dailyFrom: "2026-12-23" });
+  assert.equal(days["2026-12-22"].review, true);
+  assert.equal(days["2026-12-22"].production, false);
+  for (const date of ["2026-12-23", "2026-12-24", "2026-12-25"]) {
+    assert.equal(days[date].production, true);
+    assert.equal(days[date].review, true);
+  }
+});

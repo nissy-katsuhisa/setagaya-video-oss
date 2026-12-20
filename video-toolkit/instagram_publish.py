@@ -237,6 +237,21 @@ def matching_reel(rows, caption_hash, day):
     return matches[0] if matches else None
 
 
+def day_has_reel(rows, day):
+    for row in rows:
+        if row.get("media_product_type") != "REELS":
+            continue
+        try:
+            published = datetime.fromisoformat(row.get("timestamp") or "")
+        except ValueError:
+            raise MetaError("公開一覧のリールの公開日時を照合できません") from None
+        if published.tzinfo is None:
+            raise MetaError("公開一覧のリールの公開日時のタイムゾーンを照合できません")
+        if published.astimezone(JST).date() == day:
+            return True
+    return False
+
+
 def record_publication(store, plan, row):
     store.publication(normalized_receipt(plan, media_id=row["id"]))
     return {"status": "published", "plan_id": plan, "media_id": row["id"], "url": row["permalink"]}
@@ -277,6 +292,8 @@ def publish_today(api, store, now, first_day, *, v2_only=False):
         return record_publication(store, plan, found)
     if any(name.startswith(f"{ATTEMPTS}{day.isoformat()}_") for name in manifest["files"]):
         return {"status": "awaiting_reconciliation", "plan_id": plan}
+    if day_has_reel(rows, day):
+        return {"status": "daily_slot_used", "day": day.isoformat()}
     if not has_quota:
         raise MetaError("Metaの投稿上限に達しています")
 
@@ -289,6 +306,8 @@ def publish_today(api, store, now, first_day, *, v2_only=False):
     found = matching_reel(rows, digest(caption.encode()), day)
     if found:
         return record_publication(store, plan, found)
+    if day_has_reel(rows, day):
+        return {"status": "daily_slot_used", "day": day.isoformat()}
     result = api.graph(f"/{ACCOUNT_ID}/media_publish", "リール公開", body={"creation_id": container})
     media_id = result.get("id") or ""
     if not IDENTIFIER.fullmatch(media_id):
