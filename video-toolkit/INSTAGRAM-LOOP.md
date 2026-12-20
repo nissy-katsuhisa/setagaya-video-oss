@@ -72,6 +72,8 @@ python video-toolkit/instagram_loop.py instructions 実験ID
 
 ### 参考リールの全編を台本に使う
 
+参考動画のURLやファイルを受け取ったら [杉並リールの参考動画登録スキル](.claude/skills/suginami-reel-reference/SKILL.md) を使う。確認した分析JSONは `instagram_cloud.py --secret-stdin reference-add` で、非公開の `reel-analysis/<識別子>/analysis.json` に登録する。次の新規制作では登録時刻が新しい順に観察を `context.references` に渡し、全編構成は最大3本を `context.reference_structures` に入れる。仮説には観察できた工夫から題材に合う変更を一つ選び、その理由と計測する指標を記録する。投稿の反応は杉並アカウントの実測を使う。構成では、仮説で選んだ変更と公式資料に基づく答えから、場面の役割と秒数を決める。
+
 ユーザー指定または確認済みの参考リールを追加するときは、見られる本編を開いて全編を確認する。手元の閲覧用ファイルを使う場合は `python video-toolkit/instagram_reference.py measure 参考動画.mp4` で映像尺と画面の変化候補を測る。場面転換の検出値は視聴箇所の目安に使い、場面の役割は映像・字幕・発話から確認する。既存の `analysis.json` に `structure` を追加し、`duration_s`、必要に応じて `visual_changes_s`、全編を区切る `beats` を記録する。各場面に `start_s`、`end_s`、`role`、`summary` を入れる。役割は `hook`、`answer`、`context`、`evidence`、`example`、`caveat`、`close`。冒頭の `hook` から最終秒までの時刻をつなげ、答えを初めて具体的に伝える箇所を `answer` とする。 `python video-toolkit/instagram_reference.py check 非公開のanalysis.json` で確認する。共有するのは公開URLと観察結果。参考映像そのもの・音楽・セリフは制作素材に使わない。
 
 通常の新規V2計画では、全編を確認した構成が `context.reference_structures` に入り、登録時に当日の `production.json` へ引き継がれる。台本作成時に `package.json` の `story_plan` へ `reference_url`、`target_s`、尺を決めた `rationale`、`beats` を入れる。各場面に `role`、`seconds`、`summary` を記録し、冒頭・答え・根拠を含む全体の秒数を目標尺に揃える。参考の秒数や順番は、杉並の題材に必要な説明や、今回検証する条件に合わせて調整する。独立審査では、答えのあとに根拠や条件が理解できるか、発話と字幕の尺に無理がないかを完成MP4で確認する。全編が見られなかった参考は、確認できた観察を残し、目標尺の根拠には使わない。

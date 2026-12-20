@@ -2,10 +2,10 @@
 from datetime import date as calendar_date, timedelta
 import json
 from pathlib import Path
-from instagram_d1 import ACCOUNT, METRICS, reel_url
+from instagram_d1 import ACCOUNT, METRICS
 from instagram_ledger import JST, MINIMUM, THRESHOLDS, WINDOWS, baseline, encode, iso, transaction
 from instagram_content import content_examples
-from instagram_reference import confirmed_structure
+from instagram_reference import canonical_reference, confirmed_structure
 from instagram_treatment import proposal_text, proposed_change
 
 CYCLE_DAYS = 2
@@ -41,11 +41,15 @@ def read_json(path):
 
 def references(root: Path, *, flexible=False, structures=None):
     candidates = []
-    for path in sorted(root.glob("*/analysis.json")):
-        report = read_json(path)
+    reports = [(path, read_json(path)) for path in sorted(root.glob("*/analysis.json"))]
+    reports.sort(key=lambda item: str(item[1].get("received_at") or ""), reverse=True)
+    for path, report in reports:
         url = report.get("url") or report.get("reel_url")
-        if not reel_url(url):
-            raise ValueError(f"参考リールのURLを確認してください（{path}）")
+        try:
+            canonical_reference(url)
+        except ValueError as error:
+            raise ValueError(f"参考動画の出典を確認してください（{path}）") from error
+        details = {key: report[key] for key in ("title", "focus", "received_at") if report.get(key)}
         if structures is not None and "structure" in report:
             try:
                 structures.append(confirmed_structure(report | {"url": url}))
@@ -65,7 +69,7 @@ def references(root: Path, *, flexible=False, structures=None):
             if not flexible and item.get("value", CHANGES[variable][1]) != CHANGES[variable][1]:
                 continue
             candidates.append({"url": url, "start_s": start, "end_s": end,
-                               "observation": note, "variable": variable})
+                               "observation": note, "variable": variable, **details})
     return candidates
 
 
