@@ -44,7 +44,7 @@ python video-toolkit/instagram_loop.py baseline \
 
 ## 議題、参考リール、制作
 
-毎日 JST に `cycle` を実行すると、同期と過去分の評価を先に行う。JST の起点から2日おきに仮説を1つ立て、当日と翌日用の計画を1本ずつ登録する。初回の実行日が既定の起点。開始日を指定する場合は `--anchor YYYY-MM-DD` を使う。既存の台帳は直近の実験日から数え、登録済みの2本の日程を引き継ぐ。同じ日の再実行は登録済みの実験を返す。
+Cloudの定期運用は毎日JSTに `instagram_run.py ... cycle --daily --minutes-topics 候補JSON` を実行し、同期と過去分の評価を先に行う。当日枠が空いていれば、仮説一つと当日公開用のリール1本を登録する。登録済みの枠はその計画を使い、翌日の枠は翌日に計画する。再実行は同じ日の登録済み計画を返す。 `--anchor YYYY-MM-DD` を指定した場合は、その日から日次計画を開始する。以下の `instagram_loop.py` の録画付き運用では、従来の2日おきの計画を再現できる。
 
 ```sh
 python video-toolkit/instagram_loop.py cycle --d1-api
@@ -74,7 +74,7 @@ python video-toolkit/instagram_loop.py instructions 実験ID
 
 ユーザー指定または確認済みの参考リールを追加するときは、見られる本編を開いて全編を確認する。手元の閲覧用ファイルを使う場合は `python video-toolkit/instagram_reference.py measure 参考動画.mp4` で映像尺と画面の変化候補を測る。場面転換の検出値は視聴箇所の目安に使い、場面の役割は映像・字幕・発話から確認する。既存の `analysis.json` に `structure` を追加し、`duration_s`、必要に応じて `visual_changes_s`、全編を区切る `beats` を記録する。各場面に `start_s`、`end_s`、`role`、`summary` を入れる。役割は `hook`、`answer`、`context`、`evidence`、`example`、`caveat`、`close`。冒頭の `hook` から最終秒までの時刻をつなげ、答えを初めて具体的に伝える箇所を `answer` とする。 `python video-toolkit/instagram_reference.py check 非公開のanalysis.json` で確認する。共有するのは公開URLと観察結果。参考映像そのもの・音楽・セリフは制作素材に使わない。
 
-通常の新規V2計画では、全編を確認した構成が `context.reference_structures` に入り、登録時に2本の `production.json` へ引き継がれる。台本作成時に `package.json` の `story_plan` へ `reference_url`、`target_s`、尺を決めた `rationale`、`beats` を入れる。各場面に `role`、`seconds`、`summary` を記録し、冒頭・答え・根拠を含む全体の秒数を目標尺に揃える。参考の秒数や順番は、杉並の題材に必要な説明や、今回検証する条件に合わせて調整する。独立審査では、答えのあとに根拠や条件が理解できるか、発話と字幕の尺に無理がないかを完成MP4で確認する。全編が見られなかった参考は、確認できた観察を残し、目標尺の根拠には使わない。
+通常の新規V2計画では、全編を確認した構成が `context.reference_structures` に入り、登録時に当日の `production.json` へ引き継がれる。台本作成時に `package.json` の `story_plan` へ `reference_url`、`target_s`、尺を決めた `rationale`、`beats` を入れる。各場面に `role`、`seconds`、`summary` を記録し、冒頭・答え・根拠を含む全体の秒数を目標尺に揃える。参考の秒数や順番は、杉並の題材に必要な説明や、今回検証する条件に合わせて調整する。独立審査では、答えのあとに根拠や条件が理解できるか、発話と字幕の尺に無理がないかを完成MP4で確認する。全編が見られなかった参考は、確認できた観察を残し、目標尺の根拠には使わない。
 
 1. 杉並の公式資料と録画を照合し、既存制作キットの収集フォーマットでローカルに保存する。既存の自動収集 `collect.py` は世田谷区向け。杉並の収集済み素材を渡し、`editorial.py prepare --ward suginami --data local/collection/… --topic … --verified local/… --out local/editorial/…` と `editorial.py finish --out local/editorial/…` を再利用する。
 2. 各計画の `production.json` に沿って構成と音声を用意する。質問・答弁は照合済みの元録画を使い、出典と区間を残す。制作プランの `opening_video` に権利を確認した杉並の冒頭映像、必要な場合は `music_and_map_credits` にクレジットを指定する。日本語の字幕が指定サイズで収まるよう読み返す。
@@ -93,7 +93,7 @@ python video-toolkit/instagram_loop.py evaluate
 
 ## 比較と判定
 
-事前登録時点で、同じ取得元で両方の実測がある直近60日の投稿を新しい順に最大6本固定する。各 KPI の24時間値は公開後24時間以上28時間未満、72時間値は72時間以上76時間未満の最初の非欠測値を使う。判定は24時間、72時間は補足。実験の2本とも同じ取得元の実測が必要。台帳は観測時刻、比較投稿 ID、取得元、差、題材、曜日、公開時間帯、確認できた配信条件、判定と不確実性を保存する。
+事前登録時点で、同じ取得元で両方の実測がある直近60日の投稿を新しい順に最大6本固定する。24時間値は公開後24時間以上28時間未満、72時間値は72時間以上76時間未満の最初の非欠測値を使う。主に24時間を見て、72時間は補足に使う。日次計画は1本の実測値と過去平均との差を観測として保存し、閾値に対する方向を記録する。従来の2本組は2本の平均で評価する。台帳に観測時刻、比較投稿ID、取得元、差、題材、曜日、投稿時間帯、配信条件、不確実性を保存する。
 
 主指標は両窓がそろう同一取得元の自アカウント実績を優先し、24時間の過去平均と同じ指標の過去最良値との開きを、その指標の判定基準で割って比較する。データが十分でないときは、利用可能な指標を暫定採用し、両窓の候補がなければ冒頭離脱率を使う。初期の改善基準は、冒頭3秒の離脱率が過去平均より3ポイント以上低いこと。リーチ系は過去平均を分母に10%以上の改善を初期値とする。比較対象2本未満、必要な実測なし、またはリーチの過去平均がゼロの場合は保留する。次の仮説には直近の判定と差が渡る。同じ主指標で改善が見えなかった変更は次回の候補から優先的に外す。
 
@@ -124,7 +124,7 @@ mountReelCalendar(document.getElementById("reel-calendar"), data.hypotheses);
 
 カレンダーは月曜始まりの7列で、日本時間の今日を含む30日を表示する。内訳は前14日、今日、後15日。日付のほかは「仮説・動画作成」と「審査・予約」のラベルを表示する。登録済み日程は `hypotheses.json` の実験日と、`planId` がある投稿の計画日から読む。
 
-台帳に実験が入る前に初回の運用日が確定したら、描画の第3引数に `{ anchor: "YYYY-MM-DD" }` を渡す。登録後は直近の実験日を基準に2日おきの制作日程を見込む。「審査・予約」のラベルは計画日の公開枠を表す。審査自体は制作が完了したときに始める。表示する日付とラベルは `node --test video-toolkit/tests/suginami_calendar.test.mjs` で確認できる。
+台帳に実験が入る前に初回の運用日が確定したら、描画の第3引数に `{ anchor: "YYYY-MM-DD" }` を渡す。日次への切り替え日は `dailyFrom` で指定できる。日次計画が登録された後はカードの `cadenceDays: 1` からも日次の運用を読み取り、登録済みの公開枠を飛ばして空き日に制作を見込む。審査は制作が完了したときに始まる。表示は `node --test video-toolkit/tests/suginami_calendar.test.mjs` で確認できる。
 
 ## Cloud の制作タスク
 
@@ -132,7 +132,7 @@ mountReelCalendar(document.getElementById("reel-calendar"), data.hypotheses);
 
 1. 新しい作業領域でリポジトリの `main` を開き、`python -m pip install -r video-toolkit/requirements-collect.txt -r video-toolkit/requirements.txt` で依存関係を用意する。
 2. [杉並区議会の一般質問通告](https://www.city.suginami.tokyo.jp/kugikai/kaigi/daihyouippan/index.html) から候補を選ぶ。[本会議の会議録](https://suginami.gijiroku.com/voices/voices/g08v_viewh.asp) で同じ会議日・質問者・議題を探し、区の答弁まで照合する。会議録がまだ出ていない議題は保留し、会議録がある回から異なる未使用の議題を探す。会議録の発言ごとのリンクには `FINO` と `HUID` を含める。以前の計画や公開済みの議題と重複しないことも確認する。
-3. 下記形式の候補JSONを共有対象の `local/` の外に置き、`python video-toolkit/instagram_run.py --secret-stdin cycle --anchor YYYY-MM-DD --minutes-topics 候補JSON` を実行する。共有状態を復元し、本番D1の同期と評価を行う。新規計画の日に確認済みの未使用候補が2件あれば `cycle.planning.status` は `waiting_for_hypothesis` となり、提案用の `context` を返す。担当モデルは主指標、前回の結果、参考リール、`context.topics` の質問・答弁の抜粋を読む。`context.content_examples` には直近60日間の公開確認済み動画から、想定視聴者・冒頭の一言・答えが出る秒数・視聴後に分かることと、同じ取得元・主指標の24時間後と72時間後の実測が最大6本分入る。計測窓の値がない場合は記録が省略される。題材の違いも考慮し、2本の視聴者にとって意味があり、両方で同じように再現できる変更を一つ提案する。同じコマンドに `--hypothesis 提案JSON` を追加して台帳に登録する。登録済みの同日枠はそのまま使う。候補が不足する日は確認済みの候補だけを渡し、既存の制作と評価を続ける。
+3. 下記形式の候補JSONを共有対象の `local/` の外に置き、`python video-toolkit/instagram_run.py --secret-stdin cycle --daily --minutes-topics 候補JSON` を実行する。共有状態を復元し、本番D1の同期と評価を行う。当日枠が空いていて確認済みの未使用候補が1件あれば、`cycle.planning.status` は `waiting_for_hypothesis` を返す。主指標、前回の観測、参考リール、`context.topics` の質問・答弁の抜粋と `context.content_examples` を読み、その日の題材に適用する変更を一つ提案する。同じコマンドに `--hypothesis 提案JSON` を追加して当日の1本を登録する。当日の制作・審査を再開する場合は同じ計画を使う。公開済み・公開処理中・単発予約済みの枠では新たな動画を追加しない。公式出典が揃わないときは公開済みの会議録から別の未使用議題を探し、候補がなければ評価を続けて理由を記録する。
 4. 日付が当日以降で、一般質問通告と会議録の質問・答弁が登録された `work` の `produce` を処理する。新作には学校健診リールと同じ [杉並リールV2](.claude/skills/suginami-reel-v2/SKILL.md) を使う。公式会議録に基づく台本と確定済みのGemini Charon音声を用意し、WindowsのClaude CodeでClaude Opus 5.5を使って全編のThree.jsシーンを制作する。両方に同じ実験条件と音声設定を適用する。下記のV2引き渡しを使い、審査済みの計画はその版を引き継ぐ。
 5. 完成した動画は `review-request.json` とともに `instagram_cloud.py --secret-stdin save` で非公開R2へ保存する。引用確定前なら確認メモと出典の候補を保存する。
 
@@ -154,7 +154,7 @@ mountReelCalendar(document.getElementById("reel-calendar"), data.hypotheses);
     "to": "答弁で解決する疑問文",
     "scene": "hook",
     "field": "caption",
-    "instruction": "2本とも最初の字幕を一つの疑問文にする。個々の答えは会議録の答弁に沿って示す。"
+    "instruction": "最初の字幕を一つの疑問文にし、答えは会議録の答弁に沿って示す。"
   }
 }
 ```
@@ -239,7 +239,7 @@ CloudとSites間では一時鍵でWebhookを暗号化して受け渡し、Cloud�
 
 | Codex Cloud の起動時刻（日本時間） | 処理 |
 | --- | --- |
-| 毎日 09:30 | D1 を同期し、過去の実測を評価する。通常は2日おきに仮説と2本の制作を進め、保存済みの完成物をサブエージェントが審査する |
+| 毎日 09:30 | D1の同期と評価を行い、当日枠が空いていれば仮説・構成を決めてV2を1本制作する。完成版は別担当が審査する |
 | 毎日 18:00 | 当日の審査済みリールを Meta 公式 API で公開する。公開が確認できた分の D1 照合、ダッシュボード更新、Discord 通知を同じ実行で始める |
 
 Cloudflare Worker が取得した本番 D1 の実測を、Instagram の確定公開日時を起点とする24時間・72時間の計測窓に当てはめる。窓内に実測がなければ欠測として記録する。Cloud 側の作業結果には、台帳の版、制作・審査待ち、公開結果、D1 待ち、ダッシュボードへの反映状況を記録する。

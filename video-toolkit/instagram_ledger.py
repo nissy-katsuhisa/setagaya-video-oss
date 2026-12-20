@@ -19,6 +19,10 @@ UNCERTAINTY = (
     "議題が異なる2本と過去投稿との比較。少数標本で、曜日・投稿時間帯・配信条件・"
     "視聴者構成の差を統制していないため、変更の因果効果は断定できない。"
 )
+DAILY_UNCERTAINTY = (
+    "1本の投稿と過去の投稿との差を記録した参考値。話題・曜日・配信条件などが異なるため、"
+    "仮説の効果を判断するには追加の観測が必要。"
+)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS posts (
@@ -242,9 +246,9 @@ def bind(db, plan_id, media_id, now, *, permalink=None):
         return post["platform_post_id"]
 
 
-def comparison(plans, control, checkpoint, metric, threshold):
+def comparison(plans, control, checkpoint, metric, threshold, expected=2):
     trial = [post["checkpoints"][checkpoint]["value"] for post in plans if checkpoint in post["checkpoints"]]
-    if len(trial) != 2 or len(control) < MINIMUM:
+    if len(trial) != expected or len(control) < MINIMUM:
         return None
     reference = [post["checkpoints"][checkpoint]["value"] for post in control]
     previous = sum(reference) / len(reference)
@@ -257,8 +261,11 @@ def comparison(plans, control, checkpoint, metric, threshold):
         verdict = "favorable" if directed > 0 else "unfavorable"
     if metric != "hook_skip_rate" and previous == 0:
         verdict = "inconclusive"
-    return {"treatment": treatment, "baseline": previous, "difference": delta,
-            "baselineCount": len(reference), "verdict": verdict}
+    result = {"treatment": treatment, "baseline": previous, "difference": delta,
+              "baselineCount": len(reference), "verdict": verdict}
+    if expected == 1 and verdict != "inconclusive":
+        result.update(verdict="observed", direction=verdict)
+    return result
 
 
 def evidence_for_experiment(db, experiment, data):
@@ -298,9 +305,11 @@ def evaluate(db, now):
         output = []
         for experiment in db.execute("SELECT * FROM experiments WHERE account_username=? ORDER BY cycle_date", (ACCOUNT,)):
             posts, history = evidence_for_experiment(db, experiment, data)
+            daily = json.loads(experiment["policy_json"]).get("posts_per_experiment") == 1
             comparisons = {}
             for hours in map(str, WINDOWS):
-                result = comparison(posts, history, hours, experiment["metric"], experiment["threshold"])
+                result = comparison(posts, history, hours, experiment["metric"], experiment["threshold"],
+                                    expected=1 if daily else 2)
                 if result is not None:
                     comparisons[hours] = result
             verdict = comparisons.get("24", {}).get("verdict", "inconclusive")
@@ -317,7 +326,7 @@ def evaluate(db, now):
                 reasons.append("過去平均がゼロのため相対基準を判定できない")
             record = {"experiment_id": experiment["id"], "metric": experiment["metric"], "verdict": verdict,
                       "comparisons": comparisons, "posts": posts, "baseline": history, "reasons": reasons,
-                      "uncertainty": UNCERTAINTY}
+                      "uncertainty": DAILY_UNCERTAINTY if daily else UNCERTAINTY}
             payload = encode(record)
             db.execute("""
                 INSERT INTO knowledge VALUES (?, ?, ?) ON CONFLICT (experiment_id) DO UPDATE SET

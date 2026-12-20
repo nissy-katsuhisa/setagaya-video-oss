@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from instagram_d1 import D1, observations
-from instagram_ledger import baseline, bind, evaluate, ledger, sync
+from instagram_ledger import baseline, bind, comparison, evaluate, ledger, sync
 from instagram_loop import parser, run, state_report
 from instagram_planning import InvalidHypothesis, instructions, register
 from instagram_production import apply_treatment, review, sha256
@@ -254,6 +254,49 @@ class ImprovementLoop(unittest.TestCase):
         self.db.execute("UPDATE plans SET planned_date='2026-12-08' WHERE slot=2")
         next_cycle = register(self.db, NOW + 2 * DAY, self.topics, self.references, require_proposal=True)
         self.assertEqual(next_cycle, {"status": "slot_reserved", "dates": ["2026-12-08"]})
+
+    def test_daily_planning_keeps_existing_reservations_and_fills_the_next_free_day(self):
+        self.register()
+        reserved = register(self.db, NOW + DAY, self.topics, self.references, daily=True, require_proposal=True)
+        self.assertEqual(reserved, {"status": "slot_reserved", "dates": ["2026-12-07"]})
+        template = json.loads(self.topics.read_text())["topics"][0]
+        for offset, day in ((2, "2026-12-08"), (3, "2026-12-09")):
+            self.topics.write_text(json.dumps({"topics": [template | {"topic_id": "daily-" + day}]}))
+            now = NOW + offset * DAY
+            pending = register(self.db, now, self.topics, self.references, daily=True, require_proposal=True)
+            self.assertEqual(pending["status"], "waiting_for_hypothesis")
+            self.assertEqual(len(pending["context"]["topics"]), 1)
+            proposal = {
+                "cycle_date": day, "metric": pending["context"]["metric"], "hypothesis": "冒頭の説明を読みやすくする",
+                "rationale": "視聴時に読める時間を確保する",
+                "change": {"kind": "caption", "variable": "hook_caption_scale", "label": "冒頭字幕",
+                           "from": "100%", "to": "110%"},
+            }
+            first = register(self.db, now, self.topics, self.references, daily=True, proposal=proposal)
+            self.assertEqual(first["status"], "registered")
+            plans = instructions(self.db, first["experiment_id"])
+            self.assertEqual([plan["planned_date"] for plan in plans], [day])
+            self.assertEqual(plans[0]["policy"]["posts_per_experiment"], 1)
+            self.assertEqual(register(self.db, now, self.topics, self.references, daily=True)["status"],
+                             "already_registered")
+        self.assertEqual(self.count("plans"), 4)
+
+    def test_daily_planner_leaves_a_confirmed_publication_slot_occupied(self):
+        sync(self.db, [data(MEDIA, NOW, 1)])
+        result = register(self.db, NOW + HOUR, self.topics, self.references, daily=True)
+        self.assertEqual(result, {"status": "slot_reserved", "dates": ["2026-12-06"], "publication_occupied": True})
+        self.assertEqual(self.count("plans"), 0)
+
+    def test_daily_comparison_records_direction_without_declaring_a_result(self):
+        def examples(*numbers):
+            return [{"checkpoints": {"24": {"value": value}}} for value in numbers]
+
+        result = comparison(examples(120), examples(90, 110), "24", "reach", .1, expected=1)
+        self.assertEqual(result["difference"], 20)
+        self.assertEqual(result["verdict"], "observed")
+        self.assertEqual(result["direction"], "favorable")
+        self.assertIsNone(comparison(examples(120), examples(100), "24", "reach", .1, expected=1))
+        self.assertIsNone(comparison(examples(120), examples(90, 110), "24", "reach", .1))
 
     def test_legacy_cycle_keeps_its_existing_publication_dates(self):
         self.register()
