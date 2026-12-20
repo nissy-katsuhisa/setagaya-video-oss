@@ -24,7 +24,6 @@ from suginami_opus import OPUS
 
 STYLE = "suginami-reel-v2"
 VOICE = {"model": "gemini-3.8-flash-tts", "voice": "Charon", "tempo": 1.2}
-AI_CREDIT = "ナレーションにはAI合成音声を使用しています。"
 CHECK_CAPTIONS = Path(__file__).parent / ".claude/skills/suginami-reel-v2/scripts/check_captions.py"
 
 
@@ -90,9 +89,11 @@ def package_plan(package, instruction):
     meeting_day = f"{meeting.year}年{meeting.month}月{meeting.day}日"
     questioner = text_field(evidence, "questioner")
     source_line = f"出典　杉並区議会 会議録（{meeting_day}・{questioner}）"
-    caption = "\n\n".join((draft, source_line, AI_CREDIT, credits))
+    caption = "\n\n".join((draft, source_line))
+    if "public_credits" in metadata:
+        caption += "\n\n" + text_field(metadata, "public_credits")
     if len(caption) > 2200:
-        raise ValueError("出典・AI音声の表記も含めて投稿文を2200文字以内にしてください")
+        raise ValueError("出典と必要な権利表記を含めて投稿文を2200文字以内にしてください")
     duration = media_duration(package)
     content = validate_content_profile(metadata.get("content_profile"), duration)
     details = metadata.get("treatment_evidence")
