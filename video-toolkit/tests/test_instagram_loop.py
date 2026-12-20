@@ -14,6 +14,7 @@ from instagram_ledger import baseline, bind, evaluate, ledger, sync
 from instagram_loop import parser, run, state_report
 from instagram_planning import InvalidHypothesis, instructions, register
 from instagram_production import apply_treatment, review, sha256
+from instagram_reference import production_story
 from instagram_sites import SITE, export_sites
 
 NOW = datetime(2026, 12, 6, 1, tzinfo=timezone.utc)
@@ -208,9 +209,20 @@ class ImprovementLoop(unittest.TestCase):
         def propose(**options):
             return register(self.db, NOW, self.topics, self.references, require_proposal=True, **options)
 
+        reference = self.references / "saved" / "analysis.json"
+        reference.parent.mkdir(parents=True)
+        url = "https://www.instagram.com/reel/Fixture/"
+        reference.write_text(json.dumps({"url": url, "structure": {
+            "duration_s": 20, "visual_changes_s": [4, 10],
+            "beats": [{"role": "hook", "start_s": 0, "end_s": 4, "summary": "生活場面の問い"},
+                      {"role": "answer", "start_s": 4, "end_s": 10, "summary": "区の対応"},
+                      {"role": "evidence", "start_s": 10, "end_s": 20, "summary": "出典と条件"}],
+        }}))
         waiting = propose()
         self.assertEqual(waiting["status"], "waiting_for_hypothesis")
         self.assertEqual(len(waiting["context"]["topics"]), 2)
+        structures = waiting["context"]["reference_structures"]
+        self.assertEqual(structures[0]["first_answer_s"], 4)
         self.assertEqual(self.count("experiments"), 0)
         proposal = {"cycle_date": waiting["date"], "metric": waiting["context"]["metric"],
                     "hypothesis": "大きい冒頭字幕で離脱率が下がる。",
@@ -224,6 +236,17 @@ class ImprovementLoop(unittest.TestCase):
         created = propose(proposal=proposal)
         self.assertEqual(created["rationale"]["change_reason"], proposal["rationale"])
         plans = instructions(self.db, created["experiment_id"])
+        reference.unlink()
+        for plan in instructions(self.db, created["experiment_id"]):
+            self.assertEqual(plan["reference_structures"], structures)
+        storyboard = {
+            "reference_url": url, "target_s": 30, "rationale": "条件と数字をそれぞれ説明するため",
+            "beats": [{"role": beat["role"], "summary": beat["summary"], "seconds": 10}
+                      for beat in structures[0]["beats"]],
+        }
+        self.assertEqual(production_story(storyboard, structures), storyboard)
+        with self.assertRaisesRegex(ValueError, "目標尺"):
+            production_story(storyboard | {"target_s": 21}, structures)
         self.assertEqual([apply_treatment({}, plan)["caption_style"] for plan in plans],
                          [{"hook_caption_scale": 115}] * 2)
         self.assertEqual(propose(proposal=proposal)["status"], "already_registered")

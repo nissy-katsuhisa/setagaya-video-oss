@@ -5,6 +5,7 @@ from pathlib import Path
 from instagram_d1 import ACCOUNT, METRICS, reel_url
 from instagram_ledger import JST, MINIMUM, THRESHOLDS, WINDOWS, baseline, encode, iso, transaction
 from instagram_content import content_examples
+from instagram_reference import confirmed_structure
 from instagram_treatment import proposal_text, proposed_change
 
 CYCLE_DAYS = 2
@@ -38,13 +39,19 @@ def read_json(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
-def references(root: Path, *, flexible=False):
+def references(root: Path, *, flexible=False, structures=None):
     candidates = []
     for path in sorted(root.glob("*/analysis.json")):
         report = read_json(path)
         url = report.get("url") or report.get("reel_url")
         if not reel_url(url):
             raise ValueError(f"参考リールのURLを確認してください（{path}）")
+        if structures is not None and "structure" in report:
+            try:
+                structures.append(confirmed_structure(report | {"url": url}))
+            except (ValueError, TypeError, AttributeError):
+                # A partial structure is not evidence. Keep its existing observations usable.
+                pass
         for item in report.get("observations", []):
             variable = item.get("variable")
             if not flexible and variable not in CHANGES:
@@ -192,7 +199,9 @@ def register(db, now, topics_file, reference_dir, anchor=None, *, proposal=None,
         if not topics_file.is_file():
             raise TopicsUnavailable(f"議題の候補ファイルがありません（{topics_file}）")
         topics = topics_for_cycle(db, read_json(topics_file)["topics"], cycle)
-        library = references(reference_dir, flexible=flexible)
+        structures = []
+        library = references(reference_dir, flexible=flexible, structures=structures)
+        structures = structures[:3]
         summary, cohorts = baseline(db, now)
         metric, source, rationale = select_metric(summary, cohorts)
         feedback = previous_feedback(db, now)
@@ -207,7 +216,8 @@ def register(db, now, topics_file, reference_dir, anchor=None, *, proposal=None,
                                 "baseline": [{key: post.get(key) for key in ("title", "checkpoints")}
                                              for post in history],
                                 "content_examples": content_examples(db, now, publishing, metric, source),
-                                "references": library, "topics": topics, "policy": policy}}
+                                "references": library, "reference_structures": structures,
+                                "topics": topics, "policy": policy}}
         if proposal is None:
             variable, reference = select_change(db, metric, library, feedback)
             before, after, label = CHANGES[variable]
@@ -217,6 +227,8 @@ def register(db, now, topics_file, reference_dir, anchor=None, *, proposal=None,
         else:
             change, reference, hypothesis, why = interpret_proposal(proposal, cycle, metric, library)
         rationale["change_reason"] = why
+        if flexible and structures:
+            rationale["reference_structures"] = structures
         experiment = f"suginami-{cycle}"
         db.execute("""
             INSERT INTO experiments VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -240,6 +252,9 @@ def instructions(db, experiment):
     metadata = {"experiment_id": row["id"], "change": json.loads(row["change_json"]),
                 "reference": json.loads(row["reference_json"]), "hypothesis": row["hypothesis"],
                 "metric": row["metric"], "policy": json.loads(row["policy_json"])}
+    structures = json.loads(row["rationale_json"]).get("reference_structures")
+    if structures:
+        metadata["reference_structures"] = structures
     return [metadata | {"plan_id": plan["id"], "topic_id": plan["topic_id"], "title": plan["title"],
                         "planned_date": plan["planned_date"], "sources": json.loads(plan["sources_json"])}
             for plan in db.execute("SELECT * FROM plans WHERE experiment_id=? ORDER BY slot", (experiment,))]
