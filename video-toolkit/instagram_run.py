@@ -18,6 +18,7 @@ from instagram_ledger import JST, ledger
 from instagram_loop import run
 from instagram_planning import read_json
 from instagram_production import approved_video_plan, plan_lock, posting_caption, render, review, selected_plan, write_json
+from suginami_cloud_opus import HOST_FAILURES, cloud_opus
 from suginami_sources import discover, download
 from suginami_minutes import MODE, evidence_sources, text_field, verified_topics
 from suginami_reel_v2 import approve_replacement, stage_replacement
@@ -306,6 +307,11 @@ def main():
     v2.add_argument("plan_id")
     v2.add_argument("--producer", required=True)
     v2.add_argument("--replace-ready", action="store_true", help="承認済みの既存予約のV2候補を独立審査に渡す")
+    fallback = commands.add_parser("cloud-opus", help="Windows・Macが使えない当日枠をCloudで制作")
+    fallback.add_argument("plan_id")
+    fallback.add_argument("--windows", choices=HOST_FAILURES, required=True)
+    fallback.add_argument("--mac", choices=HOST_FAILURES, required=True)
+    fallback.add_argument("--three", type=Path, required=True)
     checked = commands.add_parser("review")
     checked.add_argument("plan_id")
     checked.add_argument("report", type=Path)
@@ -321,6 +327,9 @@ def main():
             outcome = cloud_cycle(local, Storage(secret), refresh=not args.skip_discovery,
                                   anchor=args.anchor, minutes_topics=args.minutes_topics, daily=args.daily,
                                   hypothesis=read_json(args.hypothesis) if args.hypothesis else None)
+        elif args.action == "cloud-opus":
+            secret = sys.stdin.readline().rstrip("\r\n") if args.secret_stdin else os.environ.get("SUGINAMI_SITES_SERVICE_TOKEN")
+            outcome = cloud_opus(local, Storage(secret), args.plan_id, args.windows, args.mac, args.three)
         elif args.action == "gather":
             outcome = gather_plan(local, args.plan_id)
         elif args.action == "prepare":

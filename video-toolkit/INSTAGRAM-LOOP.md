@@ -196,6 +196,26 @@ mountReelCalendar(document.getElementById("reel-calendar"), data.hypotheses);
 
 `change` には `production.json` の `change` をそのまま入れる。投稿文案は視聴者が知りたい要点を見出しと1〜2文にまとめる。公開用の本文には会議録名・会議日・質問者を追加する。素材の利用条件上、公開文での表示が必要な場合は `public_credits` にその表記を入れる。制作方式・音声設定・自主制作曲の情報は非公開の制作記録へ残し、AI情報ラベルは公開時にMetaで指定する。一般質問通告と質問・答弁の直リンクは非公開の出典記録と審査に使用する。`content_profile` は実際に完成した映像と音声を基に書く。`opening_line` は視聴者に示した実際の冒頭の一言、`answer_at_s` は冒頭の問いへの具体的な答えが画面またはナレーションで初めて伝わる再生時刻（秒）。審査では `treatment_evidence` とこの4項目を完成動画と照合する。
 
+### Windows・Macで制作できない日のCloud実行
+
+これまでの順番どおりWindows、次にMacを使う。どちらも接続・起動・非公開転送の段階で利用できず、同じ計画の稼働中ジョブや使用可能な成果物がないと確認したときだけCloudのClaude Codeを使う。判断には両方の実行先の接続結果を使う。ポリシー拒否や成否不明の制作ジョブがあれば、既存の進捗を保全する。描画だけが問題なら、先に受け取ったOpusのシーンで描画する。
+
+運用先のCodex Cloud環境（現在は `garage`）のSecretsに、Anthropic Consoleで発行した用途専用キーを `ANTHROPIC_API_KEY` として登録し、定期実行が読む環境設定に保存する。通信先は `api.anthropic.com`。キーはCloudの子プロセスだけに引き渡す。CLIとThree.jsを対象の専用作業領域に準備し、既存のChromium・FFmpeg・Python Playwrightを使う。
+
+```sh
+umask 077
+opus_work=/非公開の専用作業領域
+npm install --prefix "$opus_work/opus-deps" --no-audit --no-fund @anthropic-ai/claude-code@2.1.332 three@0.160.1
+export PATH="$opus_work/opus-deps/node_modules/.bin:$PATH"
+python video-toolkit/instagram_run.py --secret-stdin cloud-opus 計画ID \
+  --windows connection_error --mac connection_error \
+  --three "$opus_work/opus-deps/node_modules/three/build/three.module.js"
+```
+
+`opus_work` には専用作業領域の絶対パスを指定する。理由には実測した `unavailable`、`connection_error`、`transfer_unavailable` をそれぞれ指定する。Sitesサービス認証はエコーを切った標準入力から渡す。v2フォルダに出典・原稿・確定音声・実測フレーム数とOpusブリーフを用意する。ブリーフで、全編を新規Three.jsとして `scene/index.html` とその依存ファイルに出力し、`./three.module.js`、`window.ready = true`、`window.renderFrame(frame)` を使うよう指定する。
+
+実行の確保を先に非公開R2へ保存し、既存Discordの「システム」スレッドに計画ごとに一度、CloudのClaude APIへ切り替えた旨を通知する。通知が未確定の場合は結果を運用報告に添える。実応答が `claude-opus-5-5` だったシーンとモデル記録を保存してから、Cloudで無音映像を描画する。シーン完成後に描画だけが失敗した際は、同じコマンドで描画を再開できる。生成の成否が不明なら同じ計画のAPI呼び出しを繰り返さず、保存した試行記録を照合する。描画後は既存の `finish-v2`、独立審査、公開引き渡しを使う。
+
 ### 審査済みの投稿予約をV2で更新する
 
 既存の未公開リールをV2で作り直す依頼では、確認用の指示がある場合を除き、独立審査に通った最新版を同じ計画ID・公開日・18:00枠に反映する。現在の予約を残した状態で、最新の非公開共有状態を復元し、`python video-toolkit/instagram_run.py finish-v2 計画ID --producer 制作実行ID --replace-ready` で差し替え候補を作る。候補を非公開R2へ保存し、元の予約とは別に完成MP4・投稿文・公式出典を独立審査する。審査票は既存項目と、公開文と公式出典の照合結果 `checks.caption_sources`、審査した公開文の `caption_sha256` を含める。
@@ -213,6 +233,8 @@ mountReelCalendar(document.getElementById("reel-calendar"), data.hypotheses);
 1. 制作担当は `review-request.json` と完成ファイルを非公開R2に保存する。前回から残っている審査待ちのうち、投稿計画日が当日以降で一般質問通告と公式会議録の出典がそろった完成品も対象にする。
 2. 制作の会話履歴を継承しないサブエージェントに、一般質問通告と会議録の質問・答弁の直リンク、審査依頼、完成MP4のパスを渡す。審査担当は資料を自分で開き、通告との議題・質問者・会議日の一致、会議録との質問・答弁の意味や条件の一致、制作条件、再生、音声・字幕、出典と権利を確認する。
 3. 審査結果は `reviewer`、`plan_sha256`、`video_sha256`、`checks.official_facts`、`checks.treatment`、`checks.playback`、`notes` に加え、`checks.question_notice` と `checks.official_minutes` を真偽値で記録する。審査依頼に `content_profile` がある場合は4項目を完成動画と照合し、`checks.content_profile` を真偽値で記録する。制作担当は `python video-toolkit/instagram_run.py review 計画ID local/…/review.json` で版を照合して記録する。両資料を含む確認がすべて通った版に `publication-handoff.json` が発行される。 `instagram_cloud.py --secret-stdin save` で非公開R2に引き渡す。
+
+審査担当は修正が必要な項目を `false` とし、根拠と修正箇所を `notes` に記録する。制作担当がその箇所を直し、再合成したMP4の新しいハッシュに対して独立審査をやり直す。合格の `notes` に記録した補足は公開を止める条件にならず、自動で字幕や音声に反映されることもない。
 
 18:00（日本時間）のタスクで `python video-toolkit/instagram_publish.py --v2-only --from-date YYYY-MM-DD` を実行する。Sites のサービス認証は標準入力の1行で、Meta のアクセスは `INSTAGRAM_PUBLISH_ACCESS_TOKEN` で渡す。`--from-date` を省略すると Meta の接続と投稿権限の照会になる。投稿用の MP4 は審査前に5,800,000バイト以内に書き出す。公開タスクは、当日の審査済み動画と投稿文を照合して最大1本を AI 情報ラベル付きで公開し、Meta で確認した投稿 ID を非公開 R2 に記録する。投稿の実行記録があるときは公開一覧を照合し、同日の再送を止める。
 

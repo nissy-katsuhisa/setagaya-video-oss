@@ -260,7 +260,7 @@ def delivery_record(store, plan_id):
 
 
 def record_delivery(store, plan_id, field, *, old, new):
-    from instagram_cloud import Conflict
+    from instagram_cloud import Conflict, PLAN
 
     for _ in range(3):
         state, revision = store.state()
@@ -269,6 +269,10 @@ def record_delivery(store, plan_id, field, *, old, new):
         if STANDALONE.fullmatch(plan_id):
             filenames = ("published.json",) if field == "instagram_id" else ("creation.json", "scheduled.json")
             if not any(f"{RELEASE_PREFIX}{plan_id}/{filename}" in state["files"] for filename in filenames):
+                return False
+        elif field == "cloud_opus":
+            if (not PLAN.fullmatch(plan_id)
+                    or f"editorial/{plan_id}/v2/cloud-opus-attempt.json" not in state["files"]):
                 return False
         elif not any(item.get("plan_id") == plan_id for item in state.get("discord_ready", [])):
             return False
@@ -312,6 +316,20 @@ def send_posting_field(store, url, plan_id, field, payload):
         result = {"status": "delivery_uncertain"}
     record_delivery(store, plan_id, field, old=reservation, new=result)
     return result or {"status": "retry_pending", "http_status": code}
+
+
+def notify_cloud_opus(store, plan_id):
+    prior = delivery_record(store, plan_id).get("cloud_opus")
+    if prior:
+        return prior
+    url, connection = discord_connection(store)
+    if not url:
+        return connection
+    return send_posting_field(store, url, plan_id, "cloud_opus", {
+        "content": f"**杉並リール｜Cloudで代替制作を開始**\n"
+                   f"Windows・Macの制作経路が利用できないため、CloudのClaude Opus APIで制作します。\n計画 `{plan_id}`",
+        "allowed_mentions": {"parse": []},
+    })
 
 
 def publication_messages(store, url, item):

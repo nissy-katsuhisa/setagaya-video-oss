@@ -1,4 +1,4 @@
-"""Run an existing Claude Code login and record the model used for a V2 scene."""
+"""Run Claude Code and record the model used for a V2 scene."""
 from argparse import ArgumentParser
 import json
 import os
@@ -12,11 +12,20 @@ from tempfile import TemporaryDirectory
 OPUS = "claude-opus-5-5"
 
 
-def run(package):
+def cloud_executable():
+    if not os.environ.get("ANTHROPIC_API_KEY", "").strip():
+        raise ValueError("Cloud Secrets の ANTHROPIC_API_KEY が未設定です")
+    claude = shutil.which("claude")
+    if not claude:
+        raise ValueError("CloudにClaude Codeが見つかりません")
+    return claude
+
+
+def run(package, *, cloud_api=False):
     brief = (package / "opus-brief.md").read_text(encoding="utf-8")
     if not brief.strip():
         raise ValueError("Opusに渡す制作指示が空です")
-    claude = shutil.which("claude")
+    claude = cloud_executable() if cloud_api else shutil.which("claude")
     if not claude:
         raise ValueError("既存のClaude CodeをPATHから確認できません")
     env = os.environ.copy()
@@ -29,8 +38,21 @@ def run(package):
         "--disable-slash-commands", "--permission-mode", "acceptEdits",
         "--tools", "Read,Write,Edit,Glob,Grep", "--allowedTools", "Read", "Write", "Edit", "Glob", "Grep",
     ]
-    result = subprocess.run(command, cwd=package, input=brief, env=env,
-                            capture_output=True, text=True, timeout=1800)
+    if cloud_api:
+        # Use the configured Anthropic key, excluding other provider credentials
+        # and inherited Claude login, plugins, or provider settings.
+        allowed = {"PATH", "LANG", "LC_ALL", "TMPDIR", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+                   "http_proxy", "https_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE",
+                   "SSL_CERT_DIR", "ANTHROPIC_API_KEY"}
+        env = {key: value for key, value in env.items() if key in allowed}
+        command += ["--bare"]
+        with TemporaryDirectory(prefix="claude-home-", dir=package.parent) as isolated:
+            env["HOME"] = isolated
+            result = subprocess.run(command, cwd=package, input=brief, env=env,
+                                    capture_output=True, text=True, timeout=1800)
+    else:
+        result = subprocess.run(command, cwd=package, input=brief, env=env,
+                                capture_output=True, text=True, timeout=1800)
     events = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
     requested = next((event.get("model") for event in events
                       if event.get("type") == "system" and event.get("subtype") == "init"), None)
@@ -44,6 +66,8 @@ def run(package):
         runtime = "Windows (WSL)"
     summary = {"requested_model": OPUS, "initialized_model": requested,
                "actual_models": actual, "runtime": runtime, "completed": finished}
+    if cloud_api:
+        summary["execution"] = "cloud-anthropic-api"
     with TemporaryDirectory(dir=package) as folder:
         staged = Path(folder) / "opus-model-provenance.json"
         staged.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
