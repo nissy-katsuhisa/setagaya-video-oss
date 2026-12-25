@@ -1,16 +1,25 @@
 from datetime import datetime, timedelta
 from pathlib import Path
+import runpy
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
+from PIL import Image
+
+from instagram_cloud import save
 from instagram_content import content_examples
 from instagram_ledger import JST, bind, ledger, sync
 from instagram_planning import instructions, register
 from instagram_production import read_json, review, sha256, write_json
+from instagram_publish import candidate
 from instagram_run import locations, work_orders
 from suginami_minutes import verified_topics
-from suginami_reel_v2 import OPUS, STYLE, VOICE, approve_replacement, finish, stage_replacement
+from suginami_motion import alternating_intervals
+from suginami_quality import quality_passes
+from suginami_reel_v2 import CHECK_CAPTIONS, OPUS, STYLE, VOICE, approve_replacement, finish, stage_replacement
+from test_instagram_cloud import MemoryStore
 from test_suginami_minutes import source
 
 
@@ -18,10 +27,11 @@ ASS = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
 PlayResY: 1920
+WrapStyle: 2
 
 [V4+ Styles]
 Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding
-Style: Default,DejaVu Sans,62,&H0000FFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,5,0,0,0,1
+Style: Default,DejaVu Sans,86,&H0000FFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,5,0,0,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -30,6 +40,44 @@ Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,Test
 
 
 class ReelV2Tests(unittest.TestCase):
+    def test_flicker_flags_repeated_local_changes_and_requires_frame_review(self):
+        background = Image.new("L", (144, 256), color=30)
+        flash = background.copy()
+        flash.paste(230, (32, 64, 43, 75))
+        self.assertEqual(alternating_intervals([background] * 10 + [flash] * 10), [])
+        intervals = alternating_intervals([background, flash] * 6)
+        self.assertEqual(intervals, [[0.0, 0.367]])
+        plan = {"quality_criteria": {"steady_render": "コマ送り"},
+                "duration_seconds": 2, "flicker_intervals_s": intervals}
+        result = {"checks": {"steady_render": True},
+                  "quality_evidence": {"steady_render": {"at_s": [1], "observation": "カットを確認"}}}
+        with self.assertRaisesRegex(ValueError, "ちらつき候補"):
+            quality_passes(plan, result)
+        result["quality_evidence"]["steady_render"]["at_s"] = [0.2]
+        self.assertTrue(quality_passes(plan, result))
+
+    def test_typesetting_checks_authored_line_breaks_and_visible_size(self):
+        check = runpy.run_path(str(CHECK_CAPTIONS))["check_ass_layout"]
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "captions.ass"
+
+            def source(text):
+                path.write_text(ASS.replace(",,Test", ",," + text), encoding="utf-8")
+
+            source(r"公園へ\N行こう")
+            check(path)
+            for text in (r"バ{\b1}\Nスに乗る", r"ここへ\n、集合", r"{\q0}集合",
+                         r"{\fs60}集合", r"{\fscy70}集合"):
+                with self.subTest(text=text):
+                    source(text)
+                    with self.assertRaises(ValueError):
+                        check(path)
+            source(r"{\fs96}読みやすい")
+            check(path)
+            path.write_text(ASS.replace("WrapStyle: 2", "WrapStyle: 0"), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "WrapStyle"):
+                check(path)
+
     def test_v2_runs_packaging_and_existing_review_handoff(self):
         with TemporaryDirectory() as tmp:
             local = Path(tmp)
@@ -39,7 +87,7 @@ class ReelV2Tests(unittest.TestCase):
             queue = local / "topics.json"
             write_json(queue, {"topics": topics})
             with ledger(database) as db:
-                now = datetime(2026, 12, 20, 9, 30, tzinfo=JST)
+                now = datetime(2026, 12, 26, 9, 30, tzinfo=JST)
                 registered = register(db, now, queue, local / "references")
                 plan = instructions(db, registered["experiment_id"])[0]
                 plan_id = plan["plan_id"]
@@ -82,8 +130,42 @@ class ReelV2Tests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "内容記録"):
                     review(db, plan_id, production, report)
                 checks["content_profile"] = True
+                rubric = request["quality_criteria"]
+                self.assertEqual(read_json(folder / "production.json")["quality_criteria"], rubric)
+                with self.assertRaisesRegex(ValueError, "品質審査"):
+                    review(db, plan_id, production, report)
+                checks.update(dict.fromkeys(rubric, True))
+                report["quality_evidence"] = {
+                    key: {"at_s": [0.2, 0.7], "observation": "テスト映像の再生位置を照合"}
+                    for key in rubric
+                }
+                cuts = report["quality_evidence"]["animated_cuts"]
+                cuts["at_s"] = [0.2, 0.2]
+                with self.assertRaisesRegex(ValueError, "切替"):
+                    review(db, plan_id, production, report)
+                cuts["at_s"] = [0.2, 0.7]
+                report["quality_evidence"]["music_energy"]["at_s"] = [2]
+                with self.assertRaisesRegex(ValueError, "再生位置"):
+                    review(db, plan_id, production, report)
+                report["quality_evidence"]["music_energy"]["at_s"] = [0.8]
+                failed = report | {"checks": checks | {"steady_render": False}}
+                self.assertEqual(review(db, plan_id, production, failed)["status"], "production")
+                self.assertFalse(work_orders(db, production)["ready"])
+                artifact = finish(db, plan_id, package, production, "test-producer")
+                report.update(artifact)
                 self.assertEqual(review(db, plan_id, production, report)["status"], "ready")
                 handoff = work_orders(db, production)["ready"][0]
+                store = MemoryStore()
+                save(local, store, initialize=True)
+                with TemporaryDirectory() as tmp_publish:
+                    published_input = candidate(store, store.manifest, Path(tmp_publish), now.date(), v2_only=True)
+                    self.assertEqual(published_input[0], plan_id)
+                with patch("suginami_quality.owner_criteria", return_value=rubric | {"new_issue": "追加した原則"}):
+                    stale = work_orders(db, production, day=plan["planned_date"])
+                    self.assertEqual(stale["ready"], [])
+                    self.assertEqual(stale["work"][0]["action"], "replace_ready")
+                    with TemporaryDirectory() as tmp_publish:
+                        self.assertIsNone(candidate(store, store.manifest, Path(tmp_publish), now.date(), v2_only=True))
                 self.assertIn("出典　杉並区議会 会議録（2026年5月26日・テスト議員）", handoff["caption"])
                 self.assertNotIn("https://", handoff["caption"])
                 saved = read_json(folder / "video-plan.json")
@@ -101,11 +183,13 @@ class ReelV2Tests(unittest.TestCase):
                 staged = stage_replacement(db, local, plan_id, "replacement-producer", now=now)
                 self.assertEqual(work_orders(db, production)["ready"][0], handoff)
                 replacement = read_json(Path(staged["review_request"]))
+                self.assertEqual(replacement["quality_criteria"], rubric)
                 replacement_report = replacement["artifact"] | {
+                    "quality_evidence": report["quality_evidence"],
                     "reviewer": "replacement-reviewer", "checks": checks | {"caption_sources": True}, "notes": "fixture",
                     "caption_sha256": replacement["caption_sha256"],
                 }
-                negative = replacement_report | {"checks": checks | {"playback": False}}
+                negative = replacement_report | {"checks": replacement_report["checks"] | {"natural_breaks": False}}
                 with self.assertRaisesRegex(ValueError, "独立審査"):
                     approve_replacement(db, local, plan_id, staged["candidate"], negative, now=now)
                 self.assertEqual(work_orders(db, production)["ready"][0], handoff)

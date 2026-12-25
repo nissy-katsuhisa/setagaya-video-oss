@@ -21,7 +21,8 @@ from instagram_production import approved_video_plan, plan_lock, posting_caption
 from suginami_cloud_opus import HOST_FAILURES, cloud_opus
 from suginami_sources import discover, download
 from suginami_minutes import MODE, evidence_sources, text_field, verified_topics
-from suginami_reel_v2 import approve_replacement, stage_replacement
+from suginami_quality import needs_quality_update, owner_criteria, quality_review_request
+from suginami_reel_v2 import STYLE, approve_replacement, stage_replacement
 from suginami_reel_v2 import finish as finish_v2
 
 
@@ -39,30 +40,36 @@ def work_orders(db, root, *, day=None):
     """, (day, day))
     ready = []
     open_ = []
+    criteria = owner_criteria()
     for row in rows:
         if row["post_id"]:
             continue
         entry = selected_plan(db, row["id"])
         folder = root / row["id"]
-        write_json(folder / "production.json", entry)
-        if row["status"] == "review":
+        write_json(folder / "production.json", entry | {"quality_criteria": criteria})
+        if row["status"] in {"review", "ready"}:
             artifact = json.loads(row["artifact_json"])
-            request = entry | {"artifact": artifact}
             plan = approved_video_plan(folder, artifact)
+            planned_day = date.fromisoformat(entry["planned_date"])
+            if artifact.get("production_style") == STYLE and needs_quality_update(plan, planned_day):
+                action = "replace_ready" if row["status"] == "ready" else "produce"
+                open_.append({"plan_id": row["id"], "action": action, "reason": "quality_criteria_updated"})
+                continue
+        if row["status"] == "review":
+            request = entry | {"artifact": artifact}
             if "content_profile" in plan:
                 request["content_profile"] = plan["content_profile"]
+            request.update(quality_review_request(plan))
             if "story_plan" in plan:
                 request["story_plan"] = plan["story_plan"]
             write_json(folder / "review-request.json", request)
             open_.append({"plan_id": row["id"], "action": "independent_review"})
         elif row["status"] == "ready":
-            artifact = json.loads(row["artifact_json"])
-            approved = approved_video_plan(folder, artifact)
             credits = artifact.get("credits", "")
             handoff = {"plan_id": row["id"], "planned_date": entry["planned_date"],
-                       "title": approved.get("title") or entry["title"], "path": artifact["video"],
+                       "title": plan.get("title") or entry["title"], "path": artifact["video"],
                        "sha256": artifact["video_sha256"], "credits": credits,
-                       "caption": posting_caption(approved, entry["title"], entry["sources"], credits),
+                       "caption": posting_caption(plan, entry["title"], entry["sources"], credits),
                        "hypothesis": entry["hypothesis"]}
             write_json(folder / "publication-handoff.json", handoff)
             ready.append(handoff)

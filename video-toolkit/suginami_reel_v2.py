@@ -21,6 +21,7 @@ from instagram_production import (
 from instagram_video import fit_upload_size
 from suginami_minutes import MODE, evidence_sources, text_field
 from suginami_opus import OPUS
+from suginami_quality import owner_criteria, quality_review_request
 
 
 STYLE = "suginami-reel-v2"
@@ -113,11 +114,14 @@ def package_plan(package, instruction):
             "production_style": STYLE, "narration_voice": VOICE, "authorship": authorship,
             "music_and_map_credits": credits, "post_caption": caption,
             "instagram_experiment": instruction, "treatment_evidence": details,
+            "quality_criteria": owner_criteria(),
             "duration_seconds": duration, "content_profile": content, **story,
             "scenes": [{"kind": "explanation", "narration_text": narration}]}
 
 
 def render_package(package, instruction, stage):
+    from suginami_motion import scan_flicker
+
     plan = package_plan(package, instruction)
     output = stage / "final.mp4"
     subprocess.run(
@@ -139,8 +143,9 @@ def render_package(package, instruction, stage):
         [sys.executable, str(CHECK_CAPTIONS), str(stage)], capture_output=True, text=True,
     )
     if inspection.returncode:
-        raise ValueError("V2の字幕の安全枠を修正してください。 " + inspection.stderr.strip())
+        raise ValueError("V2の字幕を修正してください。 " + inspection.stderr.strip())
     plan["caption_inspection"] = inspection.stdout.strip()
+    plan["flicker_intervals_s"] = scan_flicker(package / "silent.mp4")
     plan["package_hashes"] = {name: sha256(package / name) for name in (
         "silent.mp4", "mix.m4a", "captions.ass", "opus-model-provenance.json")}
     return plan, output
@@ -195,7 +200,7 @@ def stage_replacement(db, local, plan_id, producer, *, now=None):
         request = {
             "plan_id": plan_id, "planned_date": instruction["planned_date"], "artifact": artifact,
             "replaces": current, "caption_sha256": sha256_bytes(plan["post_caption"].encode()).hexdigest(),
-            "content_profile": plan["content_profile"],
+            "content_profile": plan["content_profile"], **quality_review_request(plan),
         }
         if "story_plan" in plan:
             request["story_plan"] = plan["story_plan"]
