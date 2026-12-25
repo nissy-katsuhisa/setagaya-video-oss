@@ -5,6 +5,7 @@ from pathlib import Path
 from instagram_d1 import ACCOUNT, METRICS
 from instagram_ledger import JST, MINIMUM, THRESHOLDS, WINDOWS, baseline, encode, iso, transaction
 from instagram_content import content_examples
+from suginami_quality import owner_criteria
 from instagram_reference import canonical_reference, confirmed_structure
 from instagram_treatment import proposal_text, proposed_change
 
@@ -228,7 +229,7 @@ def register(db, now, topics_file, reference_dir, anchor=None, *, proposal=None,
             policy["posts_per_experiment"] = slots
         if require_proposal and proposal is None:
             return {"status": "waiting_for_hypothesis", "date": cycle,
-                    "context": {"metric": metric, "source": source, "goal": GOALS[metric],
+                    "context": {"quality_criteria": owner_criteria(), "metric": metric, "source": source, "goal": GOALS[metric],
                                 "threshold": THRESHOLDS[metric], "measurement": rationale,
                                 "baseline": [{key: post.get(key) for key in ("title", "checkpoints")}
                                              for post in history],

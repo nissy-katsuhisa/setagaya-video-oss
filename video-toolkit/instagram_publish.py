@@ -22,6 +22,7 @@ from instagram_d1 import ACCOUNT, reel_url
 from instagram_production import approved_video_plan, posting_caption
 from instagram_video import MAX_UPLOAD_BYTES
 from suginami_reel_v2 import STYLE, approved_v2
+from suginami_quality import needs_quality_update, quality_passes
 
 
 GRAPH = "https://graph.facebook.com/v27.0"
@@ -187,6 +188,10 @@ def candidate(store, manifest, root, day, *, v2_only=False):
     approved = approved_video_plan(folder, artifact)
     if v2_only and not approved_v2(artifact, approved):
         return None
+    if artifact.get("production_style") == STYLE and needs_quality_update(approved, day):
+        return None
+    if "quality_criteria" in approved and not quality_passes(approved, review):
+        raise ValueError("完成版の品質審査が合格していません")
     caption = posting_caption(approved, row["title"], json.loads(row["sources_json"]), artifact.get("credits", ""))
     video = (root / names[-1]).read_bytes()
     sha = digest(video)

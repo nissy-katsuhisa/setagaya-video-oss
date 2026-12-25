@@ -13,6 +13,7 @@ from instagram_planning import CHANGES, read_json
 from instagram_treatment import caption_value, proposed_change, script_evidence
 from instagram_video import fit_upload_size
 from suginami_minutes import MODE, evidence_sources
+from suginami_quality import quality_passes
 
 
 def write_json(path, data):
@@ -199,8 +200,11 @@ def review_passes(artifact, folder, report):
         required += ("question_notice", "official_minutes")
         if any(type(checks.get(key)) is not bool for key in required):
             raise ValueError("一般質問通告と公式会議録の両方の確認結果を記録してください")
-    if approved_video_plan(folder, artifact).get("content_profile") is not None:
+    plan = approved_video_plan(folder, artifact)
+    if plan.get("content_profile") is not None:
         required += ("content_profile",)
         if type(checks.get("content_profile")) is not bool:
             raise ValueError("完成動画の内容記録と時刻の照合結果を記録してください")
+    if "quality_criteria" in plan and not quality_passes(plan, report):
+        return False
     return all(checks[key] for key in required)
