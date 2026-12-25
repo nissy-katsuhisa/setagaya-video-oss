@@ -1,6 +1,6 @@
 """Publish one independently reviewed Suginami Reel in its planned JST slot."""
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import date, datetime, time
 import hashlib
 import json
@@ -35,8 +35,14 @@ MEDIA_FIELDS = "id,caption,media_product_type,permalink,timestamp"
 IDENTIFIER = re.compile(r"[0-9]{12,24}\Z")
 
 
-class MetaError(ValueError):
+class CheckpointError(ValueError):
     pass
+
+
+class MetaError(ValueError):
+    def __init__(self, message, kind="invalid_response", **numbers):
+        super().__init__(message)
+        self.details = {"kind": kind, **{k: v for k, v in numbers.items() if type(v) is int}}
 
 
 class Instagram:
@@ -53,13 +59,16 @@ class Instagram:
                 result = json.load(reply)
         except HTTPError as error:
             try:
-                code = json.load(error).get("error", {}).get("code")
-            except (ValueError, AttributeError):
-                code = None
+                detail = json.load(error).get("error", {})
+                code, subcode = detail.get("code"), detail.get("error_subcode")
+            except (ValueError, AttributeError, OSError):
+                code = subcode = None
             raise MetaError(f"{operation}: HTTP {error.code}" +
-                            (f" / Graph {code}" if type(code) is int else "")) from None
+                            (f" / Graph {code}" if type(code) is int else "") +
+                            (f" / subcode {subcode}" if type(subcode) is int else ""),
+                            "http", http=error.code, graph=code, subcode=subcode) from None
         except (ValueError, OSError) as error:
-            raise MetaError(f"{operation}: Metaの応答を確認できません（{type(error).__name__}）") from None
+            raise MetaError(f"{operation}: Metaの応答を確認できません（{type(error).__name__}）", "transport" if isinstance(error, OSError) else "decode") from None
         if not isinstance(result, dict) or result.get("error"):
             raise MetaError(f"{operation}: Metaの正常応答を確認できません")
         return result
@@ -105,13 +114,17 @@ class Instagram:
             raise MetaError("投稿上限を確認できません")
         return usage < limit
 
-    def prepare(self, caption, video):
+    def prepare(self, caption, video, attempt):
         result = self.graph(f"/{ACCOUNT_ID}/media", "非公開コンテナ作成", body={
             "media_type": "REELS", "upload_type": "resumable", "caption": caption, "is_ai_generated": True,
         })
         container = result.get("id") or ""
+        if not isinstance(container, str) or not IDENTIFIER.fullmatch(container):
+            raise MetaError("コンテナIDが不正です")
+        attempt.save("container_created", container_id=container)
+        attempt.stage = "upload"
         url = urlsplit(result.get("uri") or "")
-        if not (IDENTIFIER.fullmatch(container) and url.scheme == "https" and url.netloc == "rupload.facebook.com"
+        if not (url.scheme == "https" and url.netloc == "rupload.facebook.com"
                 and re.fullmatch(rf"/ig-api-upload/(?:v[0-9]+\.[0-9]+/)?{container}", url.path)
                 and not url.query and not url.fragment):
             raise MetaError("Metaのアップロード先を確認できません")
@@ -130,8 +143,9 @@ class Instagram:
             if status == "FINISHED":
                 return
             if status != "IN_PROGRESS":
-                break
-        raise MetaError("公開前にMetaの動画準備完了を確認できませんでした")
+                reason = status if status in ("ERROR", "EXPIRED", "PUBLISHED") else "UNRECOGNIZED"
+                raise MetaError(f"動画の準備状況: {reason}", reason)
+        raise MetaError("動画の準備状況: IN_PROGRESS (poll limit)", "poll_limit")
 
 
 def digest(data):
@@ -188,15 +202,48 @@ def candidate(store, manifest, root, day, *, v2_only=False):
     return plan, caption.strip(), video
 
 
+class Attempt:
+    """Keep the original claim key and advance only our own ETag. Never retry Meta."""
+    def __init__(self, store, manifest, revision, record):
+        self.store, self.manifest, self.revision = store, manifest, revision
+        self.record = record
+        self.key = f"{ATTEMPTS}{record['day']}_{record['plan_id']}.json"
+        self.save("create", certainty="publish_not_sent")
+
+    def save(self, stage, **changes):
+        self.stage = stage
+        record = self.record | changes | {"stage": stage, "updated": datetime.now(JST).isoformat()}
+        # Retain a returned ID for one best-effort failure checkpoint, using the same ETag.
+        self.record = record
+        data = json.dumps(record, ensure_ascii=False).encode()
+        sha = digest(data)
+        index = self.manifest["files"] | {self.key: {"size": len(data), "sha256": sha, "chunks": [sha]}}
+        latest = self.manifest | {"files": index}
+        self.store.ensure_blob(sha, data)
+        revision = self.store.store_state(latest, self.revision)
+        if not revision:
+            raise ValueError("台帳の版が不明です")
+        self.manifest, self.revision, self.record = latest, revision, record
+
+    @contextmanager
+    def guard(self):
+        try:
+            yield
+        except Exception as exc:
+            details = exc.details if isinstance(exc, MetaError) else {"kind": "local_or_storage"}
+            try:
+                self.save(self.stage, failure=details)
+            except Exception:
+                raise CheckpointError(f"{self.stage}: 証跡保存未確認・再送禁止") from None
+            if isinstance(exc, MetaError):
+                raise
+            raise CheckpointError(f"{self.stage}: 処理未確認・再送禁止") from None
+
+
 def capture_attempt(store, manifest, revision, day, plan, caption, video):
     record = {"attempt_id": uuid4().hex, "plan_id": plan, "day": day.isoformat(),
               "caption_sha256": digest(caption.encode()), "video_sha256": digest(video)}
-    data = json.dumps(record, ensure_ascii=False).encode()
-    sha = digest(data)
-    key = f"{ATTEMPTS}{day.isoformat()}_{plan}.json"
-    store.ensure_blob(sha, data)
-    index = {**manifest["files"], key: {"size": len(data), "sha256": sha, "chunks": [sha]}}
-    store.store_state({**manifest, "files": index}, revision)
+    return Attempt(store, manifest, revision, record)
 
 
 def awaiting_reconciliation(store, manifest, receipts):
@@ -276,6 +323,8 @@ def publish_today(api, store, now, first_day, *, v2_only=False):
     reconciled = []
     for item in pending:
         found = matching_reel(rows, item["caption_sha256"], date.fromisoformat(item["day"]))
+        if found and item.get("media_id") and found["id"] != item["media_id"]:
+            raise MetaError("試行記録と公開一覧の投稿IDが一致しません")
         if found:
             record_publication(store, item["plan_id"], found)
             receipts.add(item["plan_id"])
@@ -297,9 +346,16 @@ def publish_today(api, store, now, first_day, *, v2_only=False):
     if not has_quota:
         raise MetaError("Metaの投稿上限に達しています")
 
-    capture_attempt(store, manifest, revision, day, plan, caption, video)
-    container = api.prepare(caption, video)
+    attempt = capture_attempt(store, manifest, revision, day, plan, caption, video)
+    with attempt.guard():
+        return send_once(api, store, attempt, day, plan, caption, video)
+
+
+def send_once(api, store, attempt, day, plan, caption, video):
+    container = api.prepare(caption, video, attempt)
+    attempt.stage = "processing"
     api.wait_until_ready(container)
+    attempt.stage = "preflight"
     if datetime.now(JST).date() != day:
         raise ValueError("準備完了時点で公開予定日を過ぎています")
     rows = list(api.rows(f"/{ACCOUNT_ID}/media", "公開直前の重複照合", MEDIA_FIELDS))
@@ -308,18 +364,27 @@ def publish_today(api, store, now, first_day, *, v2_only=False):
         return record_publication(store, plan, found)
     if day_has_reel(rows, day):
         return {"status": "daily_slot_used", "day": day.isoformat()}
+    attempt.save("publish", certainty="unknown")
+    if datetime.now(JST).date() != day:
+        raise ValueError("公開予定日を過ぎています")
     result = api.graph(f"/{ACCOUNT_ID}/media_publish", "リール公開", body={"creation_id": container})
     media_id = result.get("id") or ""
-    if not IDENTIFIER.fullmatch(media_id):
+    if not isinstance(media_id, str) or not IDENTIFIER.fullmatch(media_id):
+        attempt.save("publish", failure={"kind": "missing_media_id"})
         return {"status": "awaiting_reconciliation", "plan_id": plan}
+    attempt.save("verify", media_id=media_id)
+    failure = {"kind": "unmatched"}
     for check in range(3):
         if check:
             sleep(3)
         try:
             row = api.graph(f"/{media_id}", "公開済みリールの確認", fields=MEDIA_FIELDS)
-        except MetaError:
+        except MetaError as exc:
+            failure = exc.details
             continue
         if row.get("id") == media_id and matching_reel([row], digest(caption.encode()), day):
+            attempt.stage = "receipt"
+            attempt.record = attempt.record | {"certainty": "media_verified"}
             publication = record_publication(store, plan, row)
             try:
                 labeled = api.graph(f"/{media_id}", "AI情報ラベルの照会",
@@ -327,6 +392,7 @@ def publish_today(api, store, now, first_day, *, v2_only=False):
             except MetaError:
                 labeled = None
             return publication | {"ai_info": labeled if type(labeled) is bool else "unverified"}
+    attempt.save("verify", failure=failure)
     return {"status": "awaiting_reconciliation", "plan_id": plan, "media_id": media_id}
 
 
@@ -352,6 +418,8 @@ def main():
                     result["discord"] = {"status": "pending"}
         print(json.dumps(result, ensure_ascii=False), flush=True)
     except (ValueError, OSError, URLError, sqlite3.Error, KeyError) as error:
+        if not isinstance(error, (MetaError, CheckpointError)):
+            error = type(error).__name__
         cli.exit(1, f"杉並リールのAPI投稿を確認できません。{error}\n")
 
 

@@ -126,6 +126,7 @@ class PublishingSafety(unittest.TestCase):
 
         def check_claim_before_upload(*args):
             self.assertEqual(len(self.store.manifest["files"]), 1)
+            args[2].save("container_created", container_id=container)
             return container
 
         self.api.prepare.side_effect = check_claim_before_upload
@@ -138,7 +139,8 @@ class PublishingSafety(unittest.TestCase):
             result = publish_today(self.api, self.store, self.now, self.day)
         self.assertEqual(result["status"], "already_published")
         self.assertEqual(self.store.published, [{"plan_id": self.plan, "media_id": media_id}])
-        self.api.prepare.assert_called_once_with(self.caption, self.video)
+        self.assertEqual(self.api.prepare.call_args.args[:2], (self.caption, self.video))
+        self.api.prepare.assert_called_once()
         self.api.wait_until_ready.assert_called_once_with(container)
         publish_calls = [call for call in self.api.graph.call_args_list if call.args[0].endswith("/media_publish")]
         self.assertEqual(len(publish_calls), 1)
