@@ -24,6 +24,18 @@ class Diagnostics(unittest.TestCase):
         self.store = MemoryStore()
         self.store.store_state({"files": {}, "version": 1}, None)
 
+    def test_quality_hold_uses_supported_ig_finish_status(self):
+        hold = dict(status="quality_criteria_updated", plan_id=PLAN, day=DAY,
+                    changed_keys=["plain_opening"])
+        result = p.publishing_result(hold)
+        self.assertEqual(result, dict(status="reconciliation_checked", plan_id=PLAN,
+                                      day=DAY, blocked=hold))
+        pending = dict(status="reconciliation_checked", blocked=hold, pending=1, confirmed=0, day=DAY)
+        self.assertEqual(p.publishing_result(pending), pending | {"plan_id": PLAN})
+        for status in ("published", "already_published", "no_reviewed_reel", "daily_slot_used",
+                       "awaiting_reconciliation", "reconciliation_checked"):
+            self.assertEqual(p.publishing_result({"status": status}), {"status": status})
+
     def record(self):
         meta, = self.store.manifest["files"].values()
         return json.loads(self.store.blob(meta["sha256"]))

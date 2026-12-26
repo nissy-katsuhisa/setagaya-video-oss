@@ -407,6 +407,17 @@ def send_once(api, store, attempt, day, plan, caption, video):
     return {"status": "awaiting_reconciliation", "plan_id": plan, "media_id": media_id}
 
 
+def publishing_result(result):
+    # Publishing v2 only accepts its existing ig_finish statuses. The R2 receipt
+    # and attempt lists were checked. A hold never means a confirmed publication.
+    if result["status"] == "quality_criteria_updated":
+        return {"status": "reconciliation_checked", "day": result["day"],
+                "plan_id": result["plan_id"], "blocked": result}
+    if "blocked" in result:
+        return {**result, "plan_id": result["blocked"]["plan_id"]}
+    return result
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--from-date", type=date.fromisoformat, help="このJST日付以降の計画を公開")
@@ -427,7 +438,7 @@ def main():
                     result["discord"] = {"status": delivery["status"]}
                 except (OSError, ValueError, KeyError, URLError):
                     result["discord"] = {"status": "pending"}
-        print(json.dumps(result, ensure_ascii=False), flush=True)
+        print(json.dumps(publishing_result(result) if args.from_date is not None else result, ensure_ascii=False), flush=True)
     except (ValueError, OSError, URLError, sqlite3.Error, KeyError) as error:
         if not isinstance(error, (MetaError, CheckpointError)):
             error = type(error).__name__
