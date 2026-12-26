@@ -238,6 +238,19 @@ python video-toolkit/instagram_run.py --secret-stdin cloud-opus 計画ID \
 
 審査担当は修正が必要な項目を `false` とし、根拠と修正箇所を `notes` に記録する。制作担当がその箇所を直し、再合成したMP4の新しいハッシュに対して独立審査をやり直す。合格の `notes` に記録した補足は公開を止める条件にならず、自動で字幕や音声に反映されることもない。
 
+### 当日枠の読み取り専用検査
+
+独立審査後の保存完了時と、18時の公開ジョブ確保前に、最新 main の専用チェックアウトで次を実行する。非公開 Sites のサービス認証はエコーを切った標準入力の1行で渡す。対象日は実行時の日本時間に固定する。
+
+```sh
+python video-toolkit/instagram_preflight.py --secret-stdin --plan-id "$PLAN_ID"
+python video-toolkit/instagram_preflight.py --secret-stdin --plan-id "$PLAN_ID" --fingerprint "$FINGERPRINT"
+```
+
+1行目の計画ID・版・fingerprint・main SHAを同じ枠の非公開記録に残し、2行目に保存時の値を使う。fingerprint は計画・MP4・引渡し・投稿文のハッシュをまとめた照合値。初回は保存結果の版と各ハッシュを照合する。検査中に main が進んだ場合は最新版で読み直す。
+
+終了0かつ `reviewed` は素材照合の通過のみ。公開済みの証明や実行許可には使わない。18時まで待機し、既存のPublishing・Meta照合と公開制限を維持する。その他の終了・読取失敗・予定計画や比較値が不明の場合は新規ジョブを取得しない。`quality_criteria_updated` は差分キーを記録し、`inspect_only` または attempt・receipt が真なら既存結果の照合に限定する。検査から送信、再制作、再審査、保存を開始しない。
+
 18:00（日本時間）のタスクで `python video-toolkit/instagram_publish.py --v2-only --from-date YYYY-MM-DD` を実行する。Sites のサービス認証は標準入力の1行で、Meta のアクセスは `INSTAGRAM_PUBLISH_ACCESS_TOKEN` で渡す。`--from-date` を省略すると Meta の接続と投稿権限の照会になる。投稿用の MP4 は審査前に5,800,000バイト以内に書き出す。公開タスクは、当日の審査済み動画と投稿文を照合して最大1本を AI 情報ラベル付きで公開し、Meta で確認した投稿 ID を非公開 R2 に記録する。投稿の実行記録があるときは公開一覧を照合し、同日の再送を止める。
 
 審査後に品質基準が変わると、公開CLIは `reconciliation_checked` と計画IDを返し、`blocked` に `quality_criteria_updated` と差分キーを格納する。Publishing v2 アダプターは `blocked` を転送しないため、`reconciliation_checked` に計画IDが付いた場合はその計画の審査基準差分を確認する。未投稿かどうかは必ず公開記録・公式一覧で照合する。計画なしと区別して同じ枠に保留理由を記録し、再送しない。共有台帳と同じ計画の `replace_ready` 手順と権限を確認する。審査時の旧版へ戻して公開しない。

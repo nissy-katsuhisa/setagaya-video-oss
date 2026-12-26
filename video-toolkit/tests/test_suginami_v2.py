@@ -13,6 +13,7 @@ from instagram_content import content_examples
 from instagram_ledger import JST, bind, ledger, sync
 from instagram_planning import instructions, register
 from instagram_production import read_json, review, sha256, write_json
+from instagram_preflight import inspect_slot
 from instagram_publish import candidate, publish_today
 from instagram_run import locations, work_orders
 from suginami_minutes import verified_topics
@@ -160,11 +161,25 @@ class ReelV2Tests(unittest.TestCase):
                 with TemporaryDirectory() as tmp_publish:
                     published_input = candidate(store, store.manifest, Path(tmp_publish), now.date(), v2_only=True)
                     self.assertEqual(published_input[0], plan_id)
+                before = store.revision
+                checked = inspect_slot(store, now.date(), plan_id)
+                self.assertEqual(checked["status"], "reviewed")
+                self.assertEqual(checked["hashes"]["video"], artifact["video_sha256"])
+                self.assertEqual(inspect_slot(store, now.date(), "other")["status"], "plan_mismatch")
+                self.assertEqual(inspect_slot(store, now.date(), plan_id, "0"*64)["status"], "hash_mismatch")
+                self.assertEqual(inspect_slot(store, now.date(), plan_id, checked["fingerprint"]), checked)
+                store.published.append({"plan_id": plan_id})
+                self.assertEqual(inspect_slot(store, now.date())["status"], "inspect_only")
+                store.published.clear()
+                self.assertEqual(store.revision, before)
                 # Same keys, different wording between morning review and the evening slot.
                 changed = rubric | {"plain_opening": rubric["plain_opening"] + " 追加の確認"}
                 api = Mock()
                 revision = store.revision
                 with patch("suginami_quality.owner_criteria", return_value=changed):
+                    stale_check = inspect_slot(store, now.date())
+                    self.assertEqual(stale_check["status"], "quality_criteria_updated")
+                    self.assertEqual(stale_check["changed_keys"], ["plain_opening"])
                     result = publish_today(api, store, now.replace(hour=18, minute=0), now.date(), v2_only=True)
                     self.assertEqual(result, {"status": "quality_criteria_updated", "day": now.date().isoformat(),
                                               "plan_id": plan_id, "changed_keys": ["plain_opening"]})
