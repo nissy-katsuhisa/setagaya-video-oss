@@ -78,6 +78,29 @@ class PublishingSafety(unittest.TestCase):
             self.claim()
         self.assertEqual(len(self.store.blobs), 2)
 
+    def test_empty_slot_still_has_no_reviewed_reel(self):
+        with patch("instagram_publish.candidate", return_value=None):
+            result = publish_today(self.api, self.store, self.now, self.day)
+        self.assertEqual(result, {"status": "no_reviewed_reel", "day": self.day.isoformat()})
+        self.assertEqual(self.api.mock_calls, [])
+
+    def test_quality_change_preserves_pending_reconciliation(self):
+        self.claim()
+        revision = self.store.revision
+
+        def stale(*args, blocked, **kwargs):
+            blocked.update(status="quality_criteria_updated", plan_id=self.plan)
+
+        with patch("instagram_publish.candidate", side_effect=stale):
+            result = publish_today(self.api, self.store, self.now, self.day)
+        self.assertEqual(result["status"], "reconciliation_checked")
+        self.assertEqual(result["blocked"]["status"], "quality_criteria_updated")
+        self.assertEqual(result["pending"], 1)
+        self.api.rows.assert_called_once()
+        self.api.prepare.assert_not_called()
+        self.api.graph.assert_not_called()
+        self.assertEqual(self.store.revision, revision)
+
     def test_existing_attempt_only_reconciles(self):
         self.claim()
         with patch("instagram_publish.candidate", return_value=(self.plan, self.caption, self.video)):
