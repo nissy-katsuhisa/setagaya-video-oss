@@ -22,7 +22,7 @@ from instagram_d1 import ACCOUNT, reel_url
 from instagram_production import approved_video_plan, posting_caption
 from instagram_video import MAX_UPLOAD_BYTES
 from suginami_reel_v2 import STYLE, approved_v2
-from suginami_quality import needs_quality_update, quality_passes
+from suginami_quality import changed_quality_keys, quality_passes
 
 
 GRAPH = "https://graph.facebook.com/v27.0"
@@ -157,7 +157,7 @@ def extract(store, manifest, root, names):
     materialize(root, {"files": {name: manifest["files"][name] for name in names}}, store)
 
 
-def candidate(store, manifest, root, day, *, v2_only=False):
+def candidate(store, manifest, root, day, *, v2_only=False, blocked=None):
     extract(store, manifest, root, [LEDGER])
     with closing(sqlite3.connect((root / LEDGER).as_uri() + "?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
@@ -188,8 +188,13 @@ def candidate(store, manifest, root, day, *, v2_only=False):
     approved = approved_video_plan(folder, artifact)
     if v2_only and not approved_v2(artifact, approved):
         return None
-    if artifact.get("production_style") == STYLE and needs_quality_update(approved, day):
-        return None
+    if artifact.get("production_style") == STYLE:
+        changes = changed_quality_keys(approved, day)
+        if changes:
+            if blocked is not None:
+                blocked.update(status="quality_criteria_updated", day=day.isoformat(),
+                               plan_id=plan, changed_keys=changes)
+            return None
     if "quality_criteria" in approved and not quality_passes(approved, review):
         raise ValueError("完成版の品質審査が合格していません")
     caption = posting_caption(approved, row["title"], json.loads(row["sources_json"]), artifact.get("credits", ""))
@@ -317,11 +322,12 @@ def publish_today(api, store, now, first_day, *, v2_only=False):
     if manifest is None:
         raise ValueError("共有台帳が未初期化です")
     receipts = {record["plan_id"] for record in store.receipts()}
+    blocked = {}
     with tempfile.TemporaryDirectory() as directory:
-        target = candidate(store, manifest, Path(directory), day, v2_only=v2_only)
+        target = candidate(store, manifest, Path(directory), day, v2_only=v2_only, blocked=blocked)
     pending = list(awaiting_reconciliation(store, manifest, receipts))
     if not (target or pending):
-        return {"status": "no_reviewed_reel", "day": day.isoformat()}
+        return blocked or {"status": "no_reviewed_reel", "day": day.isoformat()}
 
     has_quota = api.check()
     rows = list(api.rows(f"/{ACCOUNT_ID}/media", "公開一覧照合", MEDIA_FIELDS))
@@ -336,8 +342,8 @@ def publish_today(api, store, now, first_day, *, v2_only=False):
             reconciled.append(item["plan_id"])
 
     if not target:
-        return {"status": "reconciliation_checked", "confirmed": len(reconciled),
-                "pending": len(pending) - len(reconciled), "day": day.isoformat()}
+        return {"status": "reconciliation_checked", **({"blocked": blocked} if blocked else {}),
+                "confirmed": len(reconciled), "pending": len(pending) - len(reconciled), "day": day.isoformat()}
     plan, caption, video = target
     if plan in receipts:
         return {"status": "already_published", "plan_id": plan}

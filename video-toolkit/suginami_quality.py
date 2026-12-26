@@ -16,9 +16,20 @@ def owner_criteria():
     return criteria
 
 
-def needs_quality_update(plan, day):
+def changed_quality_keys(plan, day):
     # Earlier reservations and receipts remain valid for historical reconciliation.
-    return day >= date(2026, 12, 26) and plan.get("quality_criteria") != owner_criteria()
+    if day < date(2026, 12, 26):
+        return []
+    current = owner_criteria()
+    saved = plan.get("quality_criteria")
+    if not isinstance(saved, dict):
+        return sorted(current)
+    return sorted(key for key in current.keys() | saved.keys()
+                  if key not in current or key not in saved or current[key] != saved[key])
+
+
+def needs_quality_update(plan, day):
+    return bool(changed_quality_keys(plan, day))
 
 
 def quality_review_request(plan):

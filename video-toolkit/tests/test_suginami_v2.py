@@ -4,7 +4,7 @@ import runpy
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PIL import Image
 
@@ -13,7 +13,7 @@ from instagram_content import content_examples
 from instagram_ledger import JST, bind, ledger, sync
 from instagram_planning import instructions, register
 from instagram_production import read_json, review, sha256, write_json
-from instagram_publish import candidate
+from instagram_publish import candidate, publish_today
 from instagram_run import locations, work_orders
 from suginami_minutes import verified_topics
 from suginami_motion import alternating_intervals
@@ -160,6 +160,17 @@ class ReelV2Tests(unittest.TestCase):
                 with TemporaryDirectory() as tmp_publish:
                     published_input = candidate(store, store.manifest, Path(tmp_publish), now.date(), v2_only=True)
                     self.assertEqual(published_input[0], plan_id)
+                # Same keys, different wording between morning review and the evening slot.
+                changed = rubric | {"plain_opening": rubric["plain_opening"] + " 追加の確認"}
+                api = Mock()
+                revision = store.revision
+                with patch("suginami_quality.owner_criteria", return_value=changed):
+                    result = publish_today(api, store, now.replace(hour=18, minute=0), now.date(), v2_only=True)
+                    self.assertEqual(result, {"status": "quality_criteria_updated", "day": now.date().isoformat(),
+                                              "plan_id": plan_id, "changed_keys": ["plain_opening"]})
+                    self.assertEqual(api.mock_calls, [])
+                    self.assertEqual(store.revision, revision)
+                    self.assertEqual(store.published, [])
                 with patch("suginami_quality.owner_criteria", return_value=rubric | {"new_issue": "追加した原則"}):
                     stale = work_orders(db, production, day=plan["planned_date"])
                     self.assertEqual(stale["ready"], [])

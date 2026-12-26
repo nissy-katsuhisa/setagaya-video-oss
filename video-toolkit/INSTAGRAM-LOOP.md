@@ -240,6 +240,8 @@ python video-toolkit/instagram_run.py --secret-stdin cloud-opus 計画ID \
 
 18:00（日本時間）のタスクで `python video-toolkit/instagram_publish.py --v2-only --from-date YYYY-MM-DD` を実行する。Sites のサービス認証は標準入力の1行で、Meta のアクセスは `INSTAGRAM_PUBLISH_ACCESS_TOKEN` で渡す。`--from-date` を省略すると Meta の接続と投稿権限の照会になる。投稿用の MP4 は審査前に5,800,000バイト以内に書き出す。公開タスクは、当日の審査済み動画と投稿文を照合して最大1本を AI 情報ラベル付きで公開し、Meta で確認した投稿 ID を非公開 R2 に記録する。投稿の実行記録があるときは公開一覧を照合し、同日の再送を止める。
 
+審査後に品質基準が変わると、公開処理は `quality_criteria_updated` と計画ID・差分キーを返す。過去の試行を照合した場合は `reconciliation_checked` の `blocked` も確認する。計画なしと区別して同じ枠に保留理由を記録し、再送しない。共有台帳と同じ計画の `replace_ready` 手順と権限を確認する。審査時の旧版へ戻して公開しない。
+
 公開の確定後、同じ実行で `python video-toolkit/instagram_followup.py --plan-id 計画ID` を呼ぶ。Sites のサービス認証は標準入力の1行で渡す。既存の定期タスクが非公開 R2 から取得する同一コードの SHA-256 は `5991d8636d8e410c9613248b4567100ca1f8363c4c79b1706dad8924f15c5fc9`。この処理は非公開 R2 の公開記録と本番 D1 の投稿 ID・公開日が一致してから、台帳、ダッシュボード、Discord を更新する。D1 への到着を待つ結果は、次回09:30の同期・評価で照合し、確認できた最新の実測を反映する。
 
 既存の別経路で公開したリールを照合するときは、確定したメディア ID または公開 URL を記録できる。
