@@ -21,13 +21,18 @@ def cloud_executable():
     return claude
 
 
-def run(package, *, cloud_api=False):
+def run(package, *, cloud_api=False, diagnostics=None):
+    # Only fixed labels and numeric process status may leave the isolated runner.
+    diag = diagnostics if diagnostics is not None else {}
+    diag.update(stage="brief", returncode=None)
     brief = (package / "opus-brief.md").read_text(encoding="utf-8")
     if not brief.strip():
         raise ValueError("Opusに渡す制作指示が空です")
+    diag["stage"] = "executable"
     claude = cloud_executable() if cloud_api else shutil.which("claude")
     if not claude:
         raise ValueError("既存のClaude CodeをPATHから確認できません")
+    diag["stage"] = "cli"
     env = os.environ.copy()
     for key in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "SUGINAMI_SITES_SERVICE_TOKEN",
                 "CLOUDFLARE_API_TOKEN", "INSTAGRAM_PUBLISH_ACCESS_TOKEN"):
@@ -53,7 +58,18 @@ def run(package, *, cloud_api=False):
     else:
         result = subprocess.run(command, cwd=package, input=brief, env=env,
                                 capture_output=True, text=True, timeout=1800)
-    events = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+    diag.update(stage="stream_json", returncode=result.returncode)
+    events = []
+    for line in result.stdout.splitlines():
+        if line.startswith("{"):
+            event = json.loads(line)
+            if not isinstance(event, dict):
+                raise ValueError("invalid event")
+            if event.get("type") == "assistant" and (not isinstance(event.get("message", {}), dict)
+                    or not isinstance(event.get("message", {}).get("model"), (str, type(None)))):
+                raise ValueError("invalid model")
+            events.append(event)
+    diag["stage"] = "verify_response"
     requested = next((event.get("model") for event in events
                       if event.get("type") == "system" and event.get("subtype") == "init"), None)
     assistant = {event.get("message", {}).get("model") for event in events if event.get("type") == "assistant"}
@@ -61,6 +77,26 @@ def run(package, *, cloud_api=False):
     completion = next((event for event in reversed(events) if event.get("type") == "result"), {})
     finished = bool(result.returncode == 0 and requested == OPUS and actual == [OPUS]
                     and completion.get("subtype") == "success" and completion.get("is_error") is False)
+    if not finished:
+        # No free text, server-provided strings, prompt, stderr, or credential material.
+        kinds = ("authentication_error", "permission_error", "rate_limit_error", "billing_error",
+                 "overloaded_error", "api_error", "invalid_request_error")
+        errors = [item.get("error") for item in events]
+        types = [item.get("type") if isinstance(item, dict) else item for item in errors]
+        reason = next((kind for kind in kinds if kind in types), None)
+        if reason is None:
+            if result.returncode:
+                reason = "cli_nonzero"
+            elif not completion:
+                reason = "missing_result"
+            elif completion.get("subtype") != "success" or completion.get("is_error") is not False:
+                reason = "result_error"
+            elif requested != OPUS:
+                reason = "init_mismatch"
+            else:
+                reason = "model_mismatch" if actual else "missing_model"
+        diag["reason"] = reason
+    diag["stage"] = "write_provenance"
     runtime = platform.system()
     if runtime == "Linux" and "microsoft" in platform.release().lower():
         runtime = "Windows (WSL)"
@@ -73,6 +109,7 @@ def run(package, *, cloud_api=False):
         staged.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         staged.replace(package / staged.name)
     if not finished:
+        diag["stage"] = "verify_response"
         raise ValueError("Claude Opus 5.5 の正常終了と実応答モデルを確認できません")
     return summary
 
