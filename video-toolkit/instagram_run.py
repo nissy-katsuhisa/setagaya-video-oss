@@ -372,6 +372,8 @@ def main():
                 else:
                     outcome = work_orders(db, production)
         print(json.dumps(outcome, ensure_ascii=False, indent=2))
+        if args.action == "cloud-opus" and outcome.get("status") != "rendered":
+            cli.exit(2, "Cloud制作未完了。既存試行を照合し、自動再送しないでください。\n")
     except (OSError, ValueError, KeyError, ImportError, URLError, sqlite3.Error, subprocess.SubprocessError) as error:
         cli.exit(1, f"杉並区リールのCloud処理を続けられません。{error}\n")
 

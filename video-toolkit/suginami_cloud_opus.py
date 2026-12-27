@@ -23,7 +23,7 @@ INPUTS = ("evidence.json", "opus-brief.md", "narration-display.txt", "narration-
           "speech-timing.json", "mix.m4a")
 
 
-def generate_scene(package, three):
+def generate_scene(package, three, diagnostics):
     # Share only the scene brief and its editorial inputs with the tool runner.
     with tempfile.TemporaryDirectory(prefix="opus-input-", dir=package.parents[3]) as temp:
         work = Path(temp)
@@ -31,11 +31,13 @@ def generate_scene(package, three):
             if (package / name).is_file():
                 shutil.copyfile(package / name, work / name)
         shutil.copyfile(three, work / "three.module.js")
-        run(work, cloud_api=True)
+        run(work, cloud_api=True, diagnostics=diagnostics)
+        diagnostics["stage"] = "validate_scene"
         scene = work / "scene"
         if (scene.is_symlink() or not (scene / "index.html").is_file()
                 or any(path.is_symlink() for path in scene.rglob("*"))):
             raise ValueError("Opusが作成したシーンのファイルを確認してください")
+        diagnostics["stage"] = "commit_scene"
         shutil.copyfile(three, scene / "three.module.js")
         scene.replace(package / "scene")
         (work / "opus-model-provenance.json").replace(package / "opus-model-provenance.json")
@@ -78,10 +80,16 @@ def cloud_opus(local, store, plan_id, windows_reason, mac_reason, three):
             record["notification"] = notify_cloud_opus(store, plan_id)["status"]
         except (OSError, ValueError, KeyError):
             record["notification"] = "pending"
+        diagnostics = {"stage": "prepare_inputs", "returncode": None}
         try:
-            generate_scene(package, three)
+            generate_scene(package, three, diagnostics)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-            record.update(status="generation_failed", error=type(error).__name__)
+            if isinstance(error, subprocess.TimeoutExpired):
+                diagnostics["reason"] = "cli_timeout"
+            elif isinstance(error, json.JSONDecodeError):
+                diagnostics["reason"] = "malformed_json"
+            record.update(status="generation_failed", error=type(error).__name__,
+                          diagnostics=diagnostics, failed_at=datetime.now(JST).isoformat())
         else:
             record["status"] = "scene_completed"
         write_json(attempt, record)
