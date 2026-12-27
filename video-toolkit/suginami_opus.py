@@ -60,7 +60,8 @@ def run(package, *, cloud_api=False, diagnostics=None):
                                 capture_output=True, text=True, timeout=1800)
     diag.update(stage="stream_json", returncode=result.returncode)
     events = []
-    for line in result.stdout.splitlines():
+    # Text-mode subprocess normalizes CRLF. Unicode separators are valid JSON string data.
+    for line in result.stdout.split("\n"):
         if line.startswith("{"):
             event = json.loads(line)
             if not isinstance(event, dict):
