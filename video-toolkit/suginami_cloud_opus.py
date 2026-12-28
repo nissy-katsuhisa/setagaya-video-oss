@@ -5,9 +5,11 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from uuid import uuid4
+from suginami_usage import recover_usage
 
 from instagram_cloud import LEDGER, PLAN, save
-from instagram_discord import notify_cloud_opus
+from instagram_discord import notify_cloud_opus, update_cloud_failure
 from instagram_ledger import JST, ledger
 from instagram_mac_status import mac_attempt_present
 from instagram_planning import read_json
@@ -33,6 +35,10 @@ def generate_scene(package, three, diagnostics):
                 shutil.copyfile(package / name, work / name)
         shutil.copyfile(three, work / "three.module.js")
         run(work, cloud_api=True, diagnostics=diagnostics)
+        provenance = work / "opus-model-provenance.json"
+        summary = read_json(provenance)
+        summary["execution_id"] = read_json(package / ATTEMPT)["execution_id"]
+        write_json(provenance, summary)
         diagnostics["stage"] = "validate_scene"
         scene = work / "scene"
         if (scene.is_symlink() or not (scene / "index.html").is_file()
@@ -73,7 +79,7 @@ def cloud_opus(local, store, plan_id, windows_reason, mac_reason, three):
             raise ValueError("制作資料の出典が計画と一致しません")
         if any((package / name).exists() for name in ("scene", "silent.mp4", "opus-model-provenance.json")):
             raise ValueError("既存の映像または制作記録を先に確認してください")
-        record = {"status": "started", "model": OPUS, "windows": windows_reason, "mac": mac_reason,
+        record = {"execution_id": uuid4().hex, "status": "started", "model": OPUS, "windows": windows_reason, "mac": mac_reason,
                   "started_at": datetime.now(JST).isoformat()}
         # This conditional save selects one executor before starting a paid API call.
         with attempt.open("x", encoding="utf-8") as file:
@@ -92,6 +98,14 @@ def cloud_opus(local, store, plan_id, windows_reason, mac_reason, three):
                 diagnostics["reason"] = "cli_timeout"
             elif isinstance(error, json.JSONDecodeError):
                 diagnostics["reason"] = "malformed_json"
+            usage = diagnostics.get("usage_record") or recover_usage(getattr(error, "stdout", None))
+            receipt = {"plan_id": plan_id, "execution_id": record["execution_id"], "usage_record": usage}
+            folder = package / "failed-usage"
+            if folder.is_symlink():
+                raise ValueError("費用の記録先を確認してください")
+            folder.mkdir(exist_ok=True)
+            with (folder / (record["execution_id"] + ".json")).open("x", encoding="utf-8") as file:
+                json.dump(receipt, file)
             record.update(status="generation_failed", error=type(error).__name__,
                           diagnostics=diagnostics, failed_at=datetime.now(JST).isoformat())
         else:
@@ -99,7 +113,8 @@ def cloud_opus(local, store, plan_id, windows_reason, mac_reason, three):
         write_json(attempt, record)
         save(local, store)
         if record["status"] != "scene_completed":
-            return {"plan_id": plan_id, **record}
+            update = update_cloud_failure(store, plan_id, record["execution_id"])
+            return {"plan_id": plan_id, **record, "cost_update": update}
 
     provenance = read_json(package / "opus-model-provenance.json")
     if not (provenance.get("execution") == "cloud-anthropic-api"

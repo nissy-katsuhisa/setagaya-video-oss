@@ -21,7 +21,14 @@ def usage_record(result, cloud_api):
     usage = usage if isinstance(usage, dict) else {}
     tools = usage.get("server_tool_use")
     tools = tools if isinstance(tools, dict) else {}
+    models = result.get("modelUsage")
+    models = models if isinstance(models, dict) else {}
+    amounts = [amount(row.get("costUSD")) for row in models.values() if isinstance(row, dict)]
+    costs = [n for n in amounts if n is not None]
+    partial = math.fsum(costs) if costs and amount(result.get("total_cost_usd")) is None else None
     return {
+        "model_count": len(models) or None,
+        "partial_usd": partial,
         "route": "direct_api" if cloud_api else "cli_unverified",
         "cli_estimate_usd": amount(result.get("total_cost_usd")),
         "tool_cost_usd": None,
@@ -30,7 +37,7 @@ def usage_record(result, cloud_api):
     }
 
 
-def cost_line(store, manifest, plan):
+def completed_cost(store, manifest, plan):
     from instagram_cloud import HEX, PLAN
     from suginami_opus import OPUS
 
@@ -53,6 +60,8 @@ def cost_line(store, manifest, plan):
         direct = meta.get("execution") == "cloud-anthropic-api"
         if direct and usage.get("route") == "direct_api" and estimate is not None:
             price = f"概算 USD {estimate:.6f}（CLI集計）"
+        elif direct and usage.get("route") == "direct_api" and amount(usage.get("partial_usd")) is not None:
+            price = f"既知小計（概算）USD {usage['partial_usd']:.6f}・全額不明"
         elif direct:
             price = "不明（直接API）"
         else:
@@ -64,3 +73,74 @@ def cost_line(store, manifest, plan):
                 f"検索/取得 {numbers[4]}/{numbers[5]} 回・ツール料金内訳 不明")
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
         return unknown
+
+
+def recover_usage(output):
+    """Inspect only billing fields. This must never turn a broken stream into success."""
+    if isinstance(output, bytes):
+        output = output.decode("utf-8", "replace")
+    latest = {}
+    for line in (output or "").split("\n"):
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(event, dict) and event.get("type") == "result":
+            # CLI totals are cumulative within one invocation, not additive.
+            if (amount(event.get("total_cost_usd")) is not None or not latest
+                    or (event.get("modelUsage") and amount(latest.get("total_cost_usd")) is None)):
+                latest = event
+    return usage_record(latest, True)
+
+
+def failed_cost(records):
+    """Count a CLI invocation once, including when a receipt is also in diagnostics."""
+    seen = {}
+    for item in records:
+        key = item["execution_id"]
+        usage = item.get("usage_record") or {}
+        estimate = amount(usage.get("cli_estimate_usd"))
+        if estimate is None:
+            estimate = amount(usage.get("partial_usd"))
+        if key in seen and seen[key] != estimate:
+            estimate = None
+        seen[key] = estimate
+    known = [v for v in seen.values() if v is not None]
+    subtotal = f"既知小計（概算）USD {math.fsum(known):.6f}" if known else "既知額なし"
+    return f"Claude API 失敗分 {len(seen)}実行・{subtotal}・全額不明（ツール内訳未確認）"
+
+
+def failed_history(store, manifest, plan):
+    from instagram_cloud import HEX
+
+    prefix = f"editorial/{plan}/v2/failed-usage/"
+    records = []
+    for key, info in manifest["files"].items():
+        if not key.startswith(prefix):
+            continue
+        digest = info["sha256"]
+        if (not HEX.fullmatch(digest) or info["chunks"] != [digest]
+                or not 0 < info["size"] <= 65536 or len(records) >= 32):
+            raise ValueError
+        raw = store.blob(digest)
+        if len(raw) != info["size"] or hashlib.sha256(raw).hexdigest() != digest:
+            raise ValueError
+        receipt = json.loads(raw)
+        if (not isinstance(receipt, dict) or receipt["plan_id"] != plan
+                or key != prefix + receipt["execution_id"] + ".json"):
+            raise ValueError
+        records.append(receipt)
+    return records
+
+
+def cost_line(store, manifest, plan):
+    from instagram_cloud import PLAN
+
+    line = completed_cost(store, manifest, plan)
+    if not PLAN.fullmatch(plan):
+        return line
+    try:
+        records = failed_history(store, manifest, plan)
+        return line + ("\n" + failed_cost(records) if records else "")
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return line + "\nClaude API 失敗分 照合不能・全額不明"
