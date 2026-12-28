@@ -82,8 +82,11 @@ class Usage(unittest.TestCase):
 
     def test_distinct_failures(self):
         from suginami_usage import failed_cost
-        known = dict(execution_id="A", usage_record={"cli_estimate_usd":0.25})
-        other = dict(execution_id="B", usage_record={"partial_usd":0.15})
+        known = dict(execution_id="A", usage_record={"route":"direct_api","cli_estimate_usd":0.25})
+        other = dict(execution_id="B", usage_record={"route":"direct_api","partial_usd":0.15})
+        for route in ("cli_unverified", None):
+            unverified = dict(execution_id="D", usage_record={"route":route,"cli_estimate_usd":0.5})
+            self.assertNotIn("USD", failed_cost([unverified]))
         text = failed_cost([known, other, known, dict(execution_id="C")])
         self.assertIn("3実行", text)
         self.assertIn("0.400000", text)
@@ -93,7 +96,7 @@ class Usage(unittest.TestCase):
         store, manifest = self.fixture(True)
         provenance = store.blob.return_value
         mid = "123456789012345678"
-        receipt = dict(plan_id=self.plan, execution_id="1"*32, usage_record={"cli_estimate_usd":0.15})
+        receipt = dict(plan_id=self.plan, execution_id="1"*32, usage_record={"route":"direct_api","cli_estimate_usd":0.15})
         data = json.dumps(receipt).encode()
         digest = hashlib.sha256(data).hexdigest()
         key = f"editorial/{self.plan}/v2/failed-usage/" + receipt["execution_id"] + ".json"

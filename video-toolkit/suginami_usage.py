@@ -99,6 +99,8 @@ def failed_cost(records):
     for item in records:
         key = item["execution_id"]
         usage = item.get("usage_record") or {}
+        if usage.get("route") != "direct_api":
+            usage = {}
         estimate = amount(usage.get("cli_estimate_usd"))
         if estimate is None:
             estimate = amount(usage.get("partial_usd"))
