@@ -342,6 +342,13 @@ def published_cost(store, plan_id):
         return "Claude API利用額 不明（照合不能）"
 
 
+def reserve_details(store, plan):
+    reservation = {"status": "sending", "claim": uuid4().hex}
+    if record_delivery(store, plan, "publication_details", old=None, new=reservation):
+        return reservation
+    return None
+
+
 def reconcile_video_details(store, url, item, record):
     """A confirmed link may arrive before D1. Never post another message here."""
     from instagram_cloud import PLAN
@@ -352,7 +359,9 @@ def reconcile_video_details(store, url, item, record):
     video = record.get("video") or {}
     mid = video.get("message_id")
     link_id = record["instagram_id"].get("message_id")
-    if (details or not PLAN.fullmatch(plan) or not mid or not link_id or mid == link_id
+    if details:
+        return None if details.get("status") == "sent" else {"status": "publication_update_pending"}
+    if (not PLAN.fullmatch(plan) or not mid or not link_id or mid == link_id
             or not all(re.fullmatch(r"\d{17,22}", str(i)) for i in (mid, link_id))
             or item.get("production_style") != STYLE or item.get("review_pending") is not False
             or item.get("caption_is_published") is not True or not item.get("caption")
@@ -394,8 +403,8 @@ def reconcile_video_details(store, url, item, record):
             or not any(matches(message, posting_message(dict(draft, review_pending=flag), cost=cost))
                        for flag in (True, False))):
         return pending
-    reservation = {"status": "sending", "claim": uuid4().hex}
-    if not record_delivery(store, plan, "publication_details", old=None, new=reservation):
+    reservation = reserve_details(store, plan)
+    if not reservation:
         return pending
     code, updated = discord_request(endpoint, payload=payload, method="PATCH")
     if (valid_message(code, updated) and updated["id"] == mid and matches(updated, payload)
@@ -425,16 +434,21 @@ def publication_messages(store, url, item):
         video_message = record.get("video")
         if video_message:
             message_id = video_message["message_id"]
+            reservation = None
             if video_message.get("instagram_post_id") == post_id:
                 code, message = 200, {"id": message_id, "channel_id": THREAD}
             else:
                 endpoint = f"{url}/messages/{message_id}?" + urlencode({"thread_id": THREAD})
-                code, message = discord_request(endpoint, payload=posting_message(item, cost=published_cost(store, plan_id)), method="PATCH")
+                payload = posting_message(item, cost=published_cost(store, plan_id))
+                reservation = reserve_details(store, plan_id)
+                if not reservation:
+                    return {"status": "publication_update_pending"}
+                code, message = discord_request(endpoint, payload=payload, method="PATCH")
             if valid_message(code, message) and message["id"] == message_id:
                 details = {"status": "sent", "message_id": message_id}
-                if not record_delivery(store, plan_id, "publication_details", old=None, new=details):
-                    details = delivery_record(store, plan_id).get("publication_details")
-            elif code != 404:
+                if not record_delivery(store, plan_id, "publication_details", old=reservation, new=details):
+                    return {"status": "publication_update_pending"}
+            else:
                 return {"status": "publication_update_pending", "http_status": code}
         if not details:
             details = send_posting_field(store, url, plan_id, "publication_details", posting_message(item))

@@ -84,3 +84,16 @@ class EarlyLink(unittest.TestCase):
         self.store.receipts.return_value=[]
         self.assertEqual(self.call(self.old),[])
         self.store.store_state.assert_not_called()
+
+    def test_link_arriving_after_unknown_edit_cannot_replay_patch(self):
+        link = self.record.pop("instagram_id")
+        with patch.object(d, "discord_request", return_value=(504,None)) as request:
+            first = d.publication_messages(self.store,"fixture",self.item)
+            current = self.state["discord_deliveries"][self.plan]
+            self.assertEqual(current["publication_details"]["status"], "sending")
+            current["instagram_id"] = link
+            second = d.publication_messages(self.store,"fixture",self.item)
+            self.assertEqual(first["status"], "publication_update_pending")
+            self.assertEqual(second["status"], "publication_update_pending")
+            request.assert_called_once()
+            self.assertEqual(request.call_args.kwargs["method"], "PATCH")
