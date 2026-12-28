@@ -68,3 +68,53 @@ class Usage(unittest.TestCase):
         for value in ("概算 USD 0.420000", "17/29", "1/2", "3/不明", "料金内訳 不明"):
             self.assertIn(value, text)
         self.assertEqual(discord.published_cost(store, self.plan), cost_line(store, manifest, self.plan))
+
+    def test_cumulative_and_partial_results(self):
+        from suginami_usage import recover_usage
+        event = {"type":"result", "modelUsage":{"a":{"costUSD":0.1}, "b":{"costUSD":0.3}, "c":{}}}
+        raw = json.dumps(event)
+        self.assertAlmostEqual(recover_usage(raw.encode())["partial_usd"], 0.4)
+        event["total_cost_usd"] = 0.7
+        combined = recover_usage(raw + "\n" + json.dumps(event) + "\n" + json.dumps(event))
+        self.assertEqual(combined["cli_estimate_usd"], 0.7)
+        self.assertEqual(combined["model_count"], 3)
+        self.assertIsNone(combined["partial_usd"])
+
+    def test_distinct_failures(self):
+        from suginami_usage import failed_cost
+        known = dict(execution_id="A", usage_record={"route":"direct_api","cli_estimate_usd":0.25})
+        other = dict(execution_id="B", usage_record={"route":"direct_api","partial_usd":0.15})
+        for route in ("cli_unverified", None):
+            unverified = dict(execution_id="D", usage_record={"route":route,"cli_estimate_usd":0.5})
+            self.assertNotIn("USD", failed_cost([unverified]))
+        text = failed_cost([known, other, known, dict(execution_id="C")])
+        self.assertIn("3実行", text)
+        self.assertIn("0.400000", text)
+        self.assertIn("全額不明", text)
+
+    def test_only_update_existing_failure_notice(self):
+        store, manifest = self.fixture(True)
+        provenance = store.blob.return_value
+        mid = "123456789012345678"
+        receipt = dict(plan_id=self.plan, execution_id="1"*32, usage_record={"route":"direct_api","cli_estimate_usd":0.15})
+        data = json.dumps(receipt).encode()
+        digest = hashlib.sha256(data).hexdigest()
+        key = f"editorial/{self.plan}/v2/failed-usage/" + receipt["execution_id"] + ".json"
+        manifest["files"][key] = {"sha256":digest, "chunks":[digest], "size":len(data)}
+        store.blob.side_effect = lambda sha: data if sha == digest else provenance
+        line = cost_line(store, manifest, self.plan)
+        self.assertIn("失敗分", line)
+        self.assertIn("0.150000", line)
+        self.assertIn("0.420000", line)
+        with (patch.object(discord, "discord_connection", return_value=("test", {})),
+              patch.object(discord, "discord_request", return_value=(200, {"channel_id":discord.THREAD,
+                                                                            "id":mid})) as req):
+            def update():
+                return discord.update_cloud_failure(store, self.plan, receipt["execution_id"])
+            self.assertEqual(update(), "pending")
+            manifest["discord_deliveries"] = {self.plan:{"cloud_opus":{"message_id":mid,"status":"sent"}}}
+            self.assertEqual(update(), "updated")
+            req.assert_called_once()
+            self.assertEqual(req.call_args.kwargs["method"], "PATCH")
+            self.assertIn("/messages/" + mid + "?", req.call_args.args[0])
+            self.assertIn("0.150000", req.call_args.kwargs["payload"]["content"])

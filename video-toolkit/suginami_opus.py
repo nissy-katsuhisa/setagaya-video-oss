@@ -1,6 +1,6 @@
 """Run Claude Code and record the model used for a V2 scene."""
 from argparse import ArgumentParser
-from suginami_usage import usage_record
+from suginami_usage import usage_record, recover_usage
 import json
 import os
 from pathlib import Path
@@ -60,6 +60,8 @@ def run(package, *, cloud_api=False, diagnostics=None):
         result = subprocess.run(command, cwd=package, input=brief, env=env,
                                 capture_output=True, text=True, timeout=1800)
     diag.update(stage="stream_json", returncode=result.returncode)
+    if cloud_api:
+        diag["usage_record"] = recover_usage(result.stdout)
     events = []
     # Text-mode subprocess normalizes CRLF. Unicode separators are valid JSON string data.
     for line in result.stdout.split("\n"):
@@ -77,7 +79,7 @@ def run(package, *, cloud_api=False, diagnostics=None):
     assistant = {event.get("message", {}).get("model") for event in events if event.get("type") == "assistant"}
     actual = sorted(model for model in assistant if model and model != "<synthetic>")
     completion = next((event for event in reversed(events) if event.get("type") == "result"), {})
-    billing = usage_record(completion, cloud_api)
+    billing = diag["usage_record"] if cloud_api else usage_record(completion, False)
     diag["usage_record"] = billing
     finished = bool(result.returncode == 0 and requested == OPUS and actual == [OPUS]
                     and completion.get("subtype") == "success" and completion.get("is_error") is False)

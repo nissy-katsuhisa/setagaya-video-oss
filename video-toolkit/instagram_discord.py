@@ -555,3 +555,33 @@ def notify_discord(store, *, verify_only=False):
             if result.get("http_status") == 429:
                 break
     return {"status": verified["status"], "deliveries": sent, "publication_ids": publications}
+
+
+def update_cloud_failure(store, plan_id, execution_id):
+    """Only the executor that just saved a failure may edit its existing notice."""
+    from suginami_usage import failed_history, failed_cost
+    from instagram_cloud import PLAN
+
+    try:
+        if not PLAN.fullmatch(plan_id):
+            return "pending"
+        manifest, _ = store.state()
+        notice = manifest.get("discord_deliveries", {}).get(plan_id, {}).get("cloud_opus", {})
+        mid = notice.get("message_id")
+        if notice.get("status") != "sent" or not re.fullmatch(r"\d{17,22}", mid or ""):
+            return "pending"
+        receipts = failed_history(store, manifest, plan_id)
+        if not any(r["execution_id"] == execution_id for r in receipts):
+            return "pending"
+        url, _ = discord_connection(store)
+        if not url:
+            return "pending"
+        endpoint = f"{url}/messages/{mid}?" + urlencode({"thread_id": THREAD})
+        body = f"**杉並リール｜Cloud制作未完了**\n計画 `{plan_id}`\n{failed_cost(receipts)}"
+        code, msg = discord_request(endpoint, payload={"content": body, "allowed_mentions": {"parse": []}},
+                                    method="PATCH")
+        if valid_message(code, msg) and msg["id"] == mid:
+            return "updated"
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, subprocess.SubprocessError):
+        pass
+    return "pending"

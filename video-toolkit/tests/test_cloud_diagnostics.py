@@ -66,6 +66,10 @@ class Diagnostics(unittest.TestCase):
                 self.assertEqual(record["diagnostics"], result["diagnostics"])
                 self.assertTrue(invoke()["existing_attempt"])
                 self.assertEqual(original, (package / ATTEMPT).read_bytes())
+                receipt = package / "failed-usage" / (record["execution_id"] + ".json")
+                self.assertEqual(len(list(receipt.parent.glob("*.json"))), 1)
+                self.assertNotIn("PRIVATE", receipt.read_text())
+                self.assertEqual(json.loads(receipt.read_text())["execution_id"], record["execution_id"])
                 self.assertFalse((package / "scene").exists())
                 proc.assert_called_once()
                 notice.assert_called_once()
@@ -85,6 +89,12 @@ class Diagnostics(unittest.TestCase):
             with self.subTest(reason=reason):
                 diag = self._failure(subprocess.CompletedProcess([], code, output, "PRIVATE"))
                 self.assertEqual((diag["returncode"], diag["reason"]), (code, reason))
+
+    def test_malformed_before_billable_result(self):
+        data = '{bad\n{"type":"result","total_cost_usd":0.35,"secret":"PRIVATE"}'
+        diag = self._failure(subprocess.CompletedProcess([], 1, data, ""))
+        self.assertEqual(diag["reason"], "malformed_json")
+        self.assertEqual(diag["usage_record"]["cli_estimate_usd"], 0.35)
 
     def test_timeout_has_no_invented_exit_code(self):
         diag = self._failure(subprocess.TimeoutExpired("PRIVATE", 1800))

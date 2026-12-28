@@ -198,6 +198,10 @@ mountReelCalendar(document.getElementById("reel-calendar"), data.hypotheses);
 
 `change` には `production.json` の `change` をそのまま入れる。投稿文案は視聴者が知りたい要点を見出しと1〜2文にまとめる。公開用の本文には会議録名・会議日・質問者を追加する。素材の利用条件上、公開文での表示が必要な場合は `public_credits` にその表記を入れる。制作方式・音声設定・自主制作曲の情報は非公開の制作記録へ残し、AI情報ラベルは公開時にMetaで指定する。一般質問通告と質問・答弁の直リンクは非公開の出典記録と審査に使用する。`content_profile` は実際に完成した映像と音声を基に書く。`opening_line` は視聴者に示した実際の冒頭の一言、`answer_at_s` は冒頭の問いへの具体的な答えが画面またはナレーションで初めて伝わる再生時刻（秒）。審査では `treatment_evidence` とこの4項目を完成動画と照合する。
 
+### Claude費用の記録
+
+制作キットを個別転送する場合は `suginami_opus.py` と同じ場所に `suginami_usage.py` も置く。Cloudの実行IDはCLI起動単位。結果の累積額を優先し、欠けている場合は取得できたモデル別料金の小計のみを扱う。請求確定額や個別HTTPリクエスト数は推定しない。失敗時は同じ計画の `v2/failed-usage/` に実行ID別の記録を保全し、既存の切替通知だけを更新する。更新結果が pending の場合に新規通知や再生成を行わない。完成分と失敗分は別表示し、複数の表示を足して集計しない。
+
 ### Macで受理されたジョブの追跡
 
 MacのジョブIDを受け取った担当はすぐに、当該計画の v2/mac-opus-attempt.json に job_id、requested_model、送信入力の input_sha256、status（result_unknown）、output_received（false）、last_confirmed_status を記録して既存の非公開保存で版を確認する。保存競合時もIDを保全し、再投入しない。接続断、429、照会不能は実行失敗を意味しない。
