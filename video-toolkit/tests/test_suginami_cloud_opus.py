@@ -63,7 +63,7 @@ class CloudOpus(unittest.TestCase):
                 ledger.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = ("production",)
                 digest.return_value = THREE_SHA256
                 with self.assertRaises(Conflict):
-                    cloud_opus(local, Mock(), PLAN, "connection_error", "unavailable", three)
+                    cloud_opus(local, Mock(**{"state.return_value": ({"files": {}}, "v1")}), PLAN, "connection_error", "unavailable", three)
                 notice.assert_not_called()
                 generate.assert_not_called()
 

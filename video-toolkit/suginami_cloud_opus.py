@@ -9,6 +9,7 @@ import tempfile
 from instagram_cloud import LEDGER, PLAN, save
 from instagram_discord import notify_cloud_opus
 from instagram_ledger import JST, ledger
+from instagram_mac_status import mac_attempt_present
 from instagram_planning import read_json
 from instagram_production import require_unpublished, selected_plan, sha256, write_json
 from suginami_minutes import evidence_sources
@@ -60,6 +61,9 @@ def cloud_opus(local, store, plan_id, windows_reason, mac_reason, three):
         if record["status"] != "scene_completed":
             return {"plan_id": plan_id, "status": record["status"], "existing_attempt": True}
     else:
+        if mac_attempt_present(local, store, plan_id):
+            return {"plan_id": plan_id, "status": "mac_attempt_requires_lookup",
+                    "existing_attempt": True, "retry_allowed": False}
         cloud_executable()
         renderer()
         if (not three.is_file() or sha256(three) != THREE_SHA256

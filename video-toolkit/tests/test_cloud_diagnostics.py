@@ -49,9 +49,10 @@ class Diagnostics(unittest.TestCase):
                 def invoke():
                     out, err = io.StringIO(), io.StringIO()
                     with (patch("sys.argv", args), patch("sys.stdin", io.StringIO("PRIVATE")),
-                          patch.dict("os.environ", {}, clear=True), patch("instagram_run.Storage"),
+                          patch.dict("os.environ", {}, clear=True), patch("instagram_run.Storage") as storage,
                           contextlib.redirect_stdout(out), contextlib.redirect_stderr(err),
                           self.assertRaises(SystemExit) as exit_code):
+                        storage.return_value.state.return_value = ({"files": {}}, "v1")
                         main()
                     self.assertEqual(exit_code.exception.code, 2)
                     self.assertNotIn("PRIVATE", out.getvalue() + err.getvalue())
