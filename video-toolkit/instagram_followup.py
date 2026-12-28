@@ -10,6 +10,12 @@ import sys
 import tempfile
 from urllib.parse import urlsplit
 
+# The repository root contains legacy CLI wrappers named editorial.py and render.py.
+# -I excludes the working directory and PYTHONPATH. Import only sibling toolkit modules.
+_toolkit = str(Path(__file__).resolve().parent)
+if Path(_toolkit).name == "video-toolkit" and sys.path[:1] != [_toolkit]:
+    sys.path.insert(0, _toolkit)
+
 from instagram_cloud import LEDGER, PLAN, Storage, restore, save
 from instagram_d1 import ACCOUNT, D1, observations, reel_url
 from instagram_discord import notify_discord

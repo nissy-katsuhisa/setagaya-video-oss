@@ -342,6 +342,68 @@ def published_cost(store, plan_id):
         return "Claude API利用額 不明（照合不能）"
 
 
+def reconcile_video_details(store, url, item, record):
+    """A confirmed link may arrive before D1. Never post another message here."""
+    from instagram_cloud import PLAN
+    from instagram_ledger import time as parse_time
+
+    plan = item["plan_id"]
+    details = record.get("publication_details")
+    video = record.get("video") or {}
+    mid = video.get("message_id")
+    link_id = record["instagram_id"].get("message_id")
+    if (details or not PLAN.fullmatch(plan) or not mid or not link_id or mid == link_id
+            or not all(re.fullmatch(r"\d{17,22}", str(i)) for i in (mid, link_id))
+            or item.get("production_style") != STYLE or item.get("review_pending") is not False
+            or item.get("caption_is_published") is not True or not item.get("caption")
+            or not item.get("published_at") or not MEDIA_ID.fullmatch(item.get("instagram_post_id") or "")):
+        return None
+    day = parse_time(item["published_at"]).astimezone(JST).date()
+    if (item.get("planned_date") != day.isoformat() or not plan.startswith(f"suginami-{day}-")
+            or (datetime.now(JST).date() - day).days not in (0, 1)):
+        return None
+    pending = {"status": "publication_update_pending"}
+    receipts = [r for r in store.receipts() if r.get("plan_id") == plan]
+    if len(receipts) != 1 or receipts[0].get("media_id") != item["instagram_post_id"]:
+        return pending
+
+    def read(message_id):
+        endpoint = f"{url}/messages/{message_id}?" + urlencode({"thread_id": THREAD})
+        code, message = discord_request(endpoint, method="GET")
+        if not valid_message(code, message) or message["id"] != message_id:
+            return endpoint, None
+        return endpoint, message
+
+    _, link = read(link_id)
+    if not link or link.get("content", "").strip().splitlines()[-1:] != [item["instagram_url"]]:
+        return pending
+    endpoint, message = read(mid)
+    if not message or not message.get("attachments"):
+        return pending
+    cost = published_cost(store, plan)
+    payload = posting_message(item, cost=cost)
+
+    def matches(actual, expected):
+        return all(actual.get(k) == expected[k] for k in ("content", "embeds"))
+
+    sent = {"status": "sent", "message_id": mid}
+    if matches(message, payload):
+        return None if record_delivery(store, plan, "publication_details", old=None, new=sent) else pending
+    draft = dict(item, published_at=None, caption_is_published=False)
+    if (message.get("edited_timestamp") or video.get("instagram_post_id")
+            or not any(matches(message, posting_message(dict(draft, review_pending=flag), cost=cost))
+                       for flag in (True, False))):
+        return pending
+    reservation = {"status": "sending", "claim": uuid4().hex}
+    if not record_delivery(store, plan, "publication_details", old=None, new=reservation):
+        return pending
+    code, updated = discord_request(endpoint, payload=payload, method="PATCH")
+    if (valid_message(code, updated) and updated["id"] == mid and matches(updated, payload)
+            and record_delivery(store, plan, "publication_details", old=reservation, new=sent)):
+        return None
+    return pending
+
+
 def publication_messages(store, url, item):
     from instagram_d1 import reel_url
 
@@ -352,7 +414,12 @@ def publication_messages(store, url, item):
     record = delivery_record(store, plan_id)
     id_receipt = record.get("instagram_id")
     if id_receipt:
-        return id_receipt if id_receipt["status"] != "sent" else None
+        if id_receipt["status"] != "sent":
+            return id_receipt
+        try:
+            return reconcile_video_details(store, url, item, record)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return {"status": "publication_update_pending"}
     details = record.get("publication_details")
     if not details:
         video_message = record.get("video")
