@@ -198,6 +198,14 @@ mountReelCalendar(document.getElementById("reel-calendar"), data.hypotheses);
 
 `change` には `production.json` の `change` をそのまま入れる。投稿文案は視聴者が知りたい要点を見出しと1〜2文にまとめる。公開用の本文には会議録名・会議日・質問者を追加する。素材の利用条件上、公開文での表示が必要な場合は `public_credits` にその表記を入れる。制作方式・音声設定・自主制作曲の情報は非公開の制作記録へ残し、AI情報ラベルは公開時にMetaで指定する。一般質問通告と質問・答弁の直リンクは非公開の出典記録と審査に使用する。`content_profile` は実際に完成した映像と音声を基に書く。`opening_line` は視聴者に示した実際の冒頭の一言、`answer_at_s` は冒頭の問いへの具体的な答えが画面またはナレーションで初めて伝わる再生時刻（秒）。審査では `treatment_evidence` とこの4項目を完成動画と照合する。
 
+### Macで受理されたジョブの追跡
+
+MacのジョブIDを受け取った担当はすぐに、当該計画の v2/mac-opus-attempt.json に job_id、requested_model、送信入力の input_sha256、status（result_unknown）、output_received（false）、last_confirmed_status を記録して既存の非公開保存で版を確認する。保存競合時もIDを保全し、再投入しない。接続断、429、照会不能は実行失敗を意味しない。
+
+既存の担当内で `python video-toolkit/instagram_mac_status.py --secret-stdin 計画ID --job-id 受理済みID` に既存認証を非表示の標準入力で渡す。読み取り専用で、終了値2は未完。lookup_only は保存記録の照合だけを示す。元の入力ハッシュも照合し、一致時のみ Mac の mac_job でそのIDだけを読む。429時は Retry-After を守り、指定がなければ5分、15分、30分と間隔を空ける。追加照会は最大3回、解消しなければ保留。unverified、記録不一致、成果未受領では完了・再生成を認めない。新規の定期実行や通知を追加しない。
+
+同じ計画のMac試行記録が残る間、cloud-opus は新規生成前に mac_attempt_requires_lookup で停止する。記録を消して進めない。成果取得後も実モデル、入力と成果のハッシュ、独立審査、preflight の確認を維持する。
+
 ### Windows・Macで制作できない日のCloud実行
 
 これまでの順番どおりWindows、次にMacを使う。どちらも接続・起動・非公開転送の段階で利用できず、同じ計画の稼働中ジョブや使用可能な成果物がないと確認したときだけCloudのClaude Codeを使う。判断には両方の実行先の接続結果を使う。ポリシー拒否や成否不明の制作ジョブがあれば、既存の進捗を保全する。描画だけが問題なら、先に受け取ったOpusのシーンで描画する。
