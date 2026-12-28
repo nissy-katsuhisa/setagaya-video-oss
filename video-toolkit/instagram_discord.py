@@ -222,7 +222,7 @@ def text_pages(text, limit):
     return pages
 
 
-def posting_message(item):
+def posting_message(item, *, cost=None):
     from instagram_ledger import time as ledger_time
 
     published_at = item.get("published_at")
@@ -245,6 +245,8 @@ def posting_message(item):
     else:
         heading = "動画完成（独立審査済み）"
     fields = f"**{label}**\n{caption}\n\n**仮説**\n{item.get('hypothesis') or '未記録'}\n\n**投稿日時**\n{timestamp}"
+    if cost and discord_size(fields + "\n\n" + cost) <= 6000:
+        fields += "\n\n" + cost
     body = f"**{heading}｜{item['title']}**\n\n{fields}"
     if discord_size(body) <= 2000:
         return {"content": body, "embeds": [], "allowed_mentions": {"parse": []}}
@@ -332,6 +334,14 @@ def notify_cloud_opus(store, plan_id):
     })
 
 
+def published_cost(store, plan_id):
+    from suginami_usage import cost_line
+    try:
+        return cost_line(store, store.state()[0], plan_id)
+    except (OSError, ValueError):
+        return "Claude API利用額 不明（照合不能）"
+
+
 def publication_messages(store, url, item):
     from instagram_d1 import reel_url
 
@@ -352,7 +362,7 @@ def publication_messages(store, url, item):
                 code, message = 200, {"id": message_id, "channel_id": THREAD}
             else:
                 endpoint = f"{url}/messages/{message_id}?" + urlencode({"thread_id": THREAD})
-                code, message = discord_request(endpoint, payload=posting_message(item), method="PATCH")
+                code, message = discord_request(endpoint, payload=posting_message(item, cost=published_cost(store, plan_id)), method="PATCH")
             if valid_message(code, message) and message["id"] == message_id:
                 details = {"status": "sent", "message_id": message_id}
                 if not record_delivery(store, plan_id, "publication_details", old=None, new=details):
@@ -497,7 +507,8 @@ def notify_discord(store, *, verify_only=False):
         planned_date = item.get("planned_date")
         if item.get("production_style") != STYLE or not isinstance(planned_date, str) or planned_date < today:
             continue
-        payload = posting_message(item)
+        from suginami_usage import cost_line
+        payload = posting_message(item, cost=cost_line(store, manifest, plan))
         with tempfile.TemporaryDirectory() as tmp:
             try:
                 video = approved_attachment(store, manifest, plan, Path(tmp))

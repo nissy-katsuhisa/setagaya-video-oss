@@ -95,6 +95,7 @@ class Diagnostics(unittest.TestCase):
                   {"type":"assistant","message":{"model":OPUS}},
                   {"type":"result","subtype":"success","is_error":False}]
         diag = self._failure(subprocess.CompletedProcess([], 0, "\n".join(map(json.dumps, events))))
+        self.assertIsNone(diag.pop("usage_record")["cli_estimate_usd"])
         self.assertEqual(diag, {"stage":"validate_scene","returncode":0})
 
     def test_model_mismatch(self):

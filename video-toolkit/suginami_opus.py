@@ -1,5 +1,6 @@
 """Run Claude Code and record the model used for a V2 scene."""
 from argparse import ArgumentParser
+from suginami_usage import usage_record
 import json
 import os
 from pathlib import Path
@@ -76,6 +77,8 @@ def run(package, *, cloud_api=False, diagnostics=None):
     assistant = {event.get("message", {}).get("model") for event in events if event.get("type") == "assistant"}
     actual = sorted(model for model in assistant if model and model != "<synthetic>")
     completion = next((event for event in reversed(events) if event.get("type") == "result"), {})
+    billing = usage_record(completion, cloud_api)
+    diag["usage_record"] = billing
     finished = bool(result.returncode == 0 and requested == OPUS and actual == [OPUS]
                     and completion.get("subtype") == "success" and completion.get("is_error") is False)
     if not finished:
@@ -102,7 +105,7 @@ def run(package, *, cloud_api=False, diagnostics=None):
     if runtime == "Linux" and "microsoft" in platform.release().lower():
         runtime = "Windows (WSL)"
     summary = {"requested_model": OPUS, "initialized_model": requested,
-               "actual_models": actual, "runtime": runtime, "completed": finished}
+               "actual_models": actual, "runtime": runtime, "completed": finished, "usage_record": billing}
     if cloud_api:
         summary["execution"] = "cloud-anthropic-api"
     with TemporaryDirectory(dir=package) as folder:
