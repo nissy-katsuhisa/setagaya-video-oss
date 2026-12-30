@@ -272,9 +272,10 @@ def record_delivery(store, plan_id, field, *, old, new):
             filenames = ("published.json",) if field == "instagram_id" else ("creation.json", "scheduled.json")
             if not any(f"{RELEASE_PREFIX}{plan_id}/{filename}" in state["files"] for filename in filenames):
                 return False
-        elif field == "cloud_opus":
+        elif field in ("cloud_opus", "codex_astra"):
+            attempt = field.replace("_", "-") + "-attempt.json"
             if (not PLAN.fullmatch(plan_id)
-                    or f"editorial/{plan_id}/v2/cloud-opus-attempt.json" not in state["files"]):
+                    or f"editorial/{plan_id}/v2/{attempt}" not in state["files"]):
                 return False
         elif not any(item.get("plan_id") == plan_id for item in state.get("discord_ready", [])):
             return False
@@ -330,6 +331,20 @@ def notify_cloud_opus(store, plan_id):
     return send_posting_field(store, url, plan_id, "cloud_opus", {
         "content": f"**杉並リール｜Cloudで代替制作を開始**\n"
                    f"Windows・Macの制作経路が利用できないため、CloudのClaude Opus APIで制作します。\n計画 `{plan_id}`",
+        "allowed_mentions": {"parse": []},
+    })
+
+
+def notify_astra(store, plan_id):
+    prior = delivery_record(store, plan_id).get("codex_astra")
+    if prior:
+        return prior
+    url, connection = discord_connection(store)
+    if not url:
+        return connection
+    return send_posting_field(store, url, plan_id, "codex_astra", {
+        "content": f"**杉並リール｜Codex Astraに切り替え**\n"
+                   f"Windows・Macの制作経路が使えないため、GPT-6.3 Astraで制作します。\n計画 `{plan_id}`",
         "allowed_mentions": {"parse": []},
     })
 

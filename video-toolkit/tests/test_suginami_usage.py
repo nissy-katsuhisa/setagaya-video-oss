@@ -19,17 +19,21 @@ class Usage(unittest.TestCase):
                       usage=dict(input_tokens=17, output_tokens=29, cache_creation_input_tokens=1,
                                  cache_read_input_tokens=2, server_tool_use=dict(web_search_requests=3),
                                  secret="PRIVATE"))
-        lines = [{"type": "system", "subtype": "init", "model": OPUS},
-                 {"type": "assistant", "message": {"model": OPUS}}, result]
-        output = subprocess.CompletedProcess([], 0, "\n".join(map(json.dumps, lines)), "")
-        with TemporaryDirectory() as tmp, patch.dict("os.environ", {}, clear=True), \
-                patch("suginami_opus.cloud_executable", return_value="mock"), \
-                patch("suginami_opus.shutil.which", return_value="mock"), \
-                patch("suginami_opus.subprocess.run", return_value=output):
-            folder = Path(tmp)
-            (folder / "opus-brief.md").write_text("fixture")
-            run(folder, cloud_api=direct)
-            data = (folder / "opus-model-provenance.json").read_bytes()
+        if direct:
+            # Documents already written by the retired Cloud route remain readable.
+            data = json.dumps({"requested_model": OPUS, "actual_models": [OPUS], "completed": True,
+                               "execution": "cloud-anthropic-api", "usage_record": usage_record(result, True)}).encode()
+        else:
+            lines = [{"type": "system", "subtype": "init", "model": OPUS},
+                     {"type": "assistant", "message": {"model": OPUS}}, result]
+            output = subprocess.CompletedProcess([], 0, "\n".join(map(json.dumps, lines)), "")
+            with (TemporaryDirectory() as tmp, patch.dict("os.environ", {}, clear=True),
+                  patch("suginami_opus.shutil.which", return_value="mock"),
+                  patch("suginami_opus.subprocess.run", return_value=output)):
+                folder = Path(tmp)
+                (folder / "opus-brief.md").write_text("fixture")
+                run(folder)
+                data = (folder / "opus-model-provenance.json").read_bytes()
         self.assertNotIn(b"PRIVATE", data)
         digest = hashlib.sha256(data).hexdigest()
         store = Mock()

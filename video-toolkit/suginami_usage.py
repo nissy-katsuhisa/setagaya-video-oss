@@ -40,12 +40,16 @@ def usage_record(result, cloud_api):
 def completed_cost(store, manifest, plan):
     from instagram_cloud import HEX, PLAN
     from suginami_opus import OPUS
+    from suginami_reel_v2 import ASTRA_PROVENANCE, OPUS_PROVENANCE, astra_authorship
 
     unknown = "Claude API利用額 不明（記録不足）"
     try:
         if not PLAN.fullmatch(plan):
             return unknown
-        info = manifest["files"][f"editorial/{plan}/v2/opus-model-provenance.json"]
+        prefix = f"editorial/{plan}/v2/"
+        files = manifest["files"]
+        astra = prefix + ASTRA_PROVENANCE in files
+        info = files[prefix + (ASTRA_PROVENANCE if astra else OPUS_PROVENANCE)]
         digest = info["sha256"]
         if not HEX.fullmatch(digest) or info["chunks"] != [digest] or not 0 < info["size"] <= 65536:
             return unknown
@@ -53,6 +57,10 @@ def completed_cost(store, manifest, plan):
         if len(data) != info["size"] or hashlib.sha256(data).hexdigest() != digest:
             return unknown
         meta = json.loads(data)
+        if astra:
+            if prefix + OPUS_PROVENANCE not in files and astra_authorship(meta, plan):
+                return "制作モデル GPT-6.3 Astra（Codex）｜Claude直接API未使用"
+            return unknown
         if meta.get("actual_models") != [OPUS] or meta.get("completed") is not True:
             return unknown
         usage = meta.get("usage_record", {})

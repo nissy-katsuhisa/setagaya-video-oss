@@ -29,12 +29,42 @@ VOICE = {"model": "gemini-3.8-flash-tts", "voice": "Charon", "tempo": 1.2}
 CHECK_CAPTIONS = Path(__file__).parent / ".claude/skills/suginami-reel-v2/scripts/check_captions.py"
 
 
-def approved_v2(artifact, plan):
-    authorship = plan.get("authorship") or {}
-    return (artifact.get("production_style") == STYLE == plan.get("production_style")
-            and authorship.get("requested_model") == OPUS
+ASTRA = "gpt-6.3-astra"
+ASTRA_PROVENANCE = "astra-model-provenance.json"
+ASTRA_ATTEMPT = "codex-astra-attempt.json"
+OPUS_PROVENANCE = "opus-model-provenance.json"
+
+
+def astra_task(execution):
+    if not isinstance(execution, str) or not re.fullmatch(r"[a-f0-9]{32}", execution):
+        raise ValueError("Codex制作の実行IDを確認してください")
+    return f"/root/astra_scene_{execution}"
+
+
+def astra_authorship(authorship, plan_id):
+    try:
+        return (authorship.get("requested_model") == ASTRA
+                and authorship.get("actual_models") == [ASTRA]
+                and authorship.get("execution") == "codex-subagent"
+                and authorship.get("completed") is True
+                and authorship.get("plan_id") == plan_id
+                and isinstance(plan_id, str) and bool(re.fullmatch(r"suginami-\d{4}-\d{2}-\d{2}-[12]", plan_id))
+                and authorship.get("agent_task") == astra_task(authorship.get("execution_id")))
+    except (AttributeError, ValueError):
+        return False
+
+
+def opus_authorship(authorship):
+    return (authorship.get("requested_model") == OPUS
             and authorship.get("actual_models") == [OPUS]
             and authorship.get("completed") is True)
+
+
+def approved_v2(artifact, plan):
+    authorship = plan.get("authorship") or {}
+    plan_id = (plan.get("instagram_experiment") or {}).get("plan_id")
+    return (artifact.get("production_style") == STYLE == plan.get("production_style")
+            and (opus_authorship(authorship) or astra_authorship(authorship, plan_id)))
 
 
 def probe(path):
@@ -64,12 +94,20 @@ def media_duration(package):
 def package_plan(package, instruction):
     metadata = read_json(package / "package.json")
     evidence = read_json(package / "evidence.json")
-    authorship = read_json(package / "opus-model-provenance.json")
+    model_record = package / ASTRA_PROVENANCE
+    authorship = read_json(model_record if model_record.exists() else package / OPUS_PROVENANCE)
     if (not instruction["topic_id"].startswith("minutes-") or evidence_sources(evidence) != instruction["sources"]
             or evidence["agenda_heading"].strip() != instruction["title"]):
         raise ValueError("通告と会議録の出典を登録済み議題に揃えてください")
-    if (authorship.get("requested_model") != OPUS or authorship.get("actual_models") != [OPUS]
-            or authorship.get("completed") is not True):
+    if model_record.exists():
+        if (package / OPUS_PROVENANCE).exists() or not astra_authorship(authorship, instruction["plan_id"]):
+            raise ValueError("当日計画のCodex Astra 6.3制作記録を確認してください")
+        attempt = read_json(package / ASTRA_ATTEMPT)
+        if (attempt.get("status") != "rendered"
+                or any(attempt.get(key) != authorship[key]
+                       for key in ("plan_id", "requested_model", "execution_id", "agent_task"))):
+            raise ValueError("保存済みのAstra制作枠と完了記録が一致しません")
+    elif not opus_authorship(authorship):
         raise ValueError("Claude Opus 5.5 の完了済みモデル記録を確認してください")
     if metadata.get("narration_voice") != VOICE:
         raise ValueError("Gemini Charon の1.2倍速を使用してください")
@@ -79,10 +117,10 @@ def package_plan(package, instruction):
     if not narration or not (package / "narration-reading.txt").read_text(encoding="utf-8").strip():
         raise ValueError("表示用原稿と読み上げ用原稿を記録してください")
     if not (package / "opus-brief.md").read_text(encoding="utf-8").strip():
-        raise ValueError("Opus用の制作指示を記録してください")
+        raise ValueError("モデルに渡した制作指示を記録してください")
     scene = package / "scene"
     if not scene.is_dir() or not any(path.is_file() for path in scene.rglob("*")):
-        raise ValueError("Opusが作成したThree.jsシーンのソースを記録してください")
+        raise ValueError("制作担当が作成したThree.jsシーンのソースを記録してください")
     credits = text_field(metadata, "credits")
     draft = text_field({"caption": (package / "post-caption.txt").read_text(encoding="utf-8")}, "caption")
     if re.search(r"https?://", draft, re.IGNORECASE):
@@ -146,8 +184,9 @@ def render_package(package, instruction, stage):
         raise ValueError("V2の字幕を修正してください。 " + inspection.stderr.strip())
     plan["caption_inspection"] = inspection.stdout.strip()
     plan["flicker_intervals_s"] = scan_flicker(package / "silent.mp4")
+    provenance = ASTRA_PROVENANCE if plan["authorship"]["requested_model"] == ASTRA else OPUS_PROVENANCE
     plan["package_hashes"] = {name: sha256(package / name) for name in (
-        "silent.mp4", "mix.m4a", "captions.ass", "opus-model-provenance.json")}
+        "silent.mp4", "mix.m4a", "captions.ass", provenance)}
     return plan, output
 
 
