@@ -18,6 +18,7 @@ from instagram_ledger import JST, ledger
 from instagram_loop import run
 from instagram_planning import read_json
 from instagram_production import approved_video_plan, plan_lock, posting_caption, render, review, selected_plan, write_json
+from suginami_cloud_astra import claim_astra, render_astra
 from suginami_cloud_opus import HOST_FAILURES, cloud_opus
 from suginami_sources import discover, download
 from suginami_minutes import MODE, evidence_sources, text_field, verified_topics
@@ -314,11 +315,19 @@ def main():
     v2.add_argument("plan_id")
     v2.add_argument("--producer", required=True)
     v2.add_argument("--replace-ready", action="store_true", help="承認済みの既存予約のV2候補を独立審査に渡す")
-    fallback = commands.add_parser("cloud-opus", help="Windows・Macが使えない当日枠をCloudで制作")
+    fallback = commands.add_parser("cloud-opus", help="既に完成しているCloud Opusシーンの描画再開専用")
     fallback.add_argument("plan_id")
     fallback.add_argument("--windows", choices=HOST_FAILURES, required=True)
     fallback.add_argument("--mac", choices=HOST_FAILURES, required=True)
     fallback.add_argument("--three", type=Path, required=True)
+    astra_claim = commands.add_parser("claim-astra", help="当日枠のCodex Astra制作を一度だけ確保")
+    astra_claim.add_argument("plan_id")
+    astra_claim.add_argument("--windows", choices=HOST_FAILURES, required=True)
+    astra_claim.add_argument("--mac", choices=HOST_FAILURES, required=True)
+    astra_render = commands.add_parser("render-astra", help="完了したCodex Astra制作を記録しCloudで描画")
+    astra_render.add_argument("plan_id")
+    astra_render.add_argument("--agent-task", required=True)
+    astra_render.add_argument("--three", type=Path, required=True)
     checked = commands.add_parser("review")
     checked.add_argument("plan_id")
     checked.add_argument("report", type=Path)
@@ -337,6 +346,13 @@ def main():
         elif args.action == "cloud-opus":
             secret = sys.stdin.readline().rstrip("\r\n") if args.secret_stdin else os.environ.get("SUGINAMI_SITES_SERVICE_TOKEN")
             outcome = cloud_opus(local, Storage(secret), args.plan_id, args.windows, args.mac, args.three)
+        elif args.action in ("claim-astra", "render-astra"):
+            secret = sys.stdin.readline().rstrip("\r\n") if args.secret_stdin else os.environ.get("SUGINAMI_SITES_SERVICE_TOKEN")
+            storage = Storage(secret)
+            if args.action == "claim-astra":
+                outcome = claim_astra(local, storage, args.plan_id, args.windows, args.mac)
+            else:
+                outcome = render_astra(local, storage, args.plan_id, args.agent_task, args.three)
         elif args.action == "gather":
             outcome = gather_plan(local, args.plan_id)
         elif args.action == "prepare":
@@ -372,7 +388,8 @@ def main():
                 else:
                     outcome = work_orders(db, production)
         print(json.dumps(outcome, ensure_ascii=False, indent=2))
-        if args.action == "cloud-opus" and outcome.get("status") != "rendered":
+        expected = {"cloud-opus": "rendered", "claim-astra": "claimed", "render-astra": "rendered"}
+        if args.action in expected and outcome.get("status") != expected[args.action]:
             cli.exit(2, "Cloud制作未完了。既存試行を照合し、自動再送しないでください。\n")
     except (OSError, ValueError, KeyError, ImportError, URLError, sqlite3.Error, subprocess.SubprocessError) as error:
         cli.exit(1, f"杉並区リールのCloud処理を続けられません。{error}\n")

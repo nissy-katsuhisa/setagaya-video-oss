@@ -18,11 +18,11 @@ class JsonLines(unittest.TestCase):
             lines.insert(1, '{"broken":')
         result = subprocess.CompletedProcess([], 0, newline.join(lines), "")
         with TemporaryDirectory() as tmp, patch.dict("os.environ", {}, clear=True), \
-                patch("suginami_opus.cloud_executable", return_value="mock"), \
+                patch("suginami_opus.shutil.which", return_value="mock"), \
                 patch("suginami_opus.subprocess.run", return_value=result) as process:
             folder = Path(tmp)
             (folder / "opus-brief.md").write_text("fixture")
-            summary = run(folder, cloud_api=True)
+            summary = run(folder)
             process.assert_called_once()
             self.assertTrue(summary["completed"])
             self.assertEqual(summary["actual_models"], [OPUS])

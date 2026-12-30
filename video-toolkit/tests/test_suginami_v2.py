@@ -19,7 +19,11 @@ from instagram_run import locations, work_orders
 from suginami_minutes import verified_topics
 from suginami_motion import alternating_intervals
 from suginami_quality import quality_passes
-from suginami_reel_v2 import CHECK_CAPTIONS, OPUS, STYLE, VOICE, approve_replacement, finish, stage_replacement
+from suginami_reel_v2 import (
+    ASTRA, ASTRA_ATTEMPT, ASTRA_PROVENANCE, CHECK_CAPTIONS, OPUS, STYLE, VOICE, astra_task,
+    approve_replacement, finish, stage_replacement,
+)
+from suginami_usage import completed_cost
 from test_instagram_cloud import MemoryStore
 from test_suginami_minutes import source
 
@@ -80,6 +84,11 @@ class ReelV2Tests(unittest.TestCase):
                 check(path)
 
     def test_v2_runs_packaging_and_existing_review_handoff(self):
+        for model in (OPUS, ASTRA):
+            with self.subTest(model=model):
+                self.check_v2_review_handoff(model)
+
+    def check_v2_review_handoff(self, model):
         with TemporaryDirectory() as tmp:
             local = Path(tmp)
             database, production, _, _ = locations(local)
@@ -107,11 +116,22 @@ class ReelV2Tests(unittest.TestCase):
                 for name in ("narration-display.txt", "narration-reading.txt", "opus-brief.md", "post-caption.txt"):
                     (package / name).write_text("子育て相談のテスト", encoding="utf-8")
                 (package / "captions.ass").write_text(ASS, encoding="utf-8")
+                provenance = {"requested_model": model, "actual_models": [model], "completed": True}
                 metadata = package / "opus-model-provenance.json"
-                write_json(metadata, {"requested_model": OPUS, "actual_models": ["different-model"], "completed": True})
-                with self.assertRaisesRegex(ValueError, "Opus"):
+                if model == ASTRA:
+                    metadata = package / ASTRA_PROVENANCE
+                    execution_id = "a" * 32
+                    provenance.update(execution="codex-subagent", execution_id=execution_id,
+                                      agent_task=astra_task(execution_id), plan_id=plan_id)
+                    write_json(metadata, provenance | {"agent_task": "/root/other"})
+                    with self.assertRaisesRegex(ValueError, "Astra"):
+                        finish(db, plan_id, package, production, "test-producer")
+                write_json(metadata, provenance | {"actual_models": ["different-model"]})
+                with self.assertRaisesRegex(ValueError, "Opus|Astra"):
                     finish(db, plan_id, package, production, "test-producer")
-                write_json(metadata, {"requested_model": OPUS, "actual_models": [OPUS], "completed": True})
+                write_json(metadata, provenance)
+                if model == ASTRA:
+                    write_json(package / ASTRA_ATTEMPT, provenance | {"status": "rendered"})
                 subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
                                 "color=s=1080x1920:r=30:d=1", "-c:v", "libx264", "-threads", "2",
                                 str(package / "silent.mp4")], check=True)
@@ -158,6 +178,8 @@ class ReelV2Tests(unittest.TestCase):
                 handoff = work_orders(db, production)["ready"][0]
                 store = MemoryStore()
                 save(local, store, initialize=True)
+                if model == ASTRA:
+                    self.assertIn("Claude直接API未使用", completed_cost(store, store.manifest, plan_id))
                 with TemporaryDirectory() as tmp_publish:
                     published_input = candidate(store, store.manifest, Path(tmp_publish), now.date(), v2_only=True)
                     self.assertEqual(published_input[0], plan_id)
