@@ -255,6 +255,30 @@ Cloudの有料Claude生成は終了した。既存 `cloud-opus` コマンドは�
 
 審査担当は修正が必要な項目を `false` とし、根拠と修正箇所を `notes` に記録する。制作担当がその箇所を直し、再合成したMP4の新しいハッシュに対して独立審査をやり直す。合格の `notes` に記録した補足は公開を止める条件にならず、自動で字幕や音声に反映されることもない。
 
+### 完成ミックスのローカル試聴（Linux Cloud、Python 3.11以上）
+
+制作担当の仕上げ確認と独立審査の双方で、各自が同じ版の完成MP4を音付きで全編確認する。長い音声が省略される環境では、審査依頼があるフォルダの `final.mp4` から次の方法で聞き直せる。公開・共有・送信用のファイルは作らない。
+
+```sh
+umask 077
+PRIVATE_DIR=$(mktemp -d)
+python video-toolkit/review_audio_local.py "$REQUEST" "$PRIVATE_DIR/listen"
+```
+
+`REQUEST` は当該版の `review-request.json` の絶対パス。試聴用ディレクトリはGitと同期対象外の非公開領域に置く。ハッシュ確認後、FFmpegで音声を等速の16 kHzモノラルWAVに取り出す。`clips.json` の intervals は開始・終了秒。5秒刻みで最大5.5秒ずつ、隣の区間と0.5秒重ねる。最後の短い区間も聴く。
+
+音声入力対応の functions.exec では、当該環境内で各WAVを順に次の形式で直接聴く。パスは手元で作った専用フォルダの絶対パスに置き換える。認証情報や素材本文、Base64文字列をテキスト出力しない。外部サービスに送らない。
+
+```js
+const clip = "/tmp/専用フォルダ/listen/000.wav"
+const result = await tools.exec_command({cmd: "base64 -w0 " + clip, max_output_tokens: 300000})
+if (result.exit_code !== 0 || !result.output.startsWith("UklG")) throw Error("audio_unverified")
+audio("data:audio/wav;base64," + result.output)
+```
+
+終了値0と `listen_required` は抽出完了のみ。音声が省略された、実音を直接認識できない、区間が欠けた、版が違う、映像と音声を通して照合できない場合は、未確認区間を記録し審査を保留する。ASR、音量、波形、再生コマンドの成功では代用しない。冒頭・中盤・終盤の伴奏と声、主語や助詞、固有名・数値の発音を表示原稿と突き合わせる。音声用にかな書きする場合は助詞を実際の読みで指定し、表示原稿の表記を維持する。指摘箇所は時刻を添え、変更後は新ハッシュで独立再審査する。検査後に試聴用の一時コピーだけを破棄する。
+
+
 ### 当日枠の読み取り専用検査
 
 独立審査後の保存完了時と、18時の公開ジョブ確保前に、最新 main の専用チェックアウトで次を実行する。非公開 Sites のサービス認証はエコーを切った標準入力の1行で渡す。対象日は実行時の日本時間に固定する。
